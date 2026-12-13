@@ -3,7 +3,8 @@ import { mkdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { shell } from 'electron'
-import type { WorktreeState } from '@shared/api'
+import { parseNameStatus } from '@shared/git'
+import type { BranchReview, WorktreeState } from '@shared/api'
 import type { AgentWorktree } from '@shared/types'
 import { branchName, nameError, namedBranch, prCommands, worktreeDir } from '@shared/worktrees'
 import { git, gitStatus } from './git'
@@ -35,7 +36,7 @@ function checked(wt: AgentWorktree): AgentWorktree {
 /** Commits on the agent's branch that its base doesn't have; null when that can't be told (base gone). */
 async function aheadOfBase(root: string, wt: AgentWorktree): Promise<number | null> {
   try {
-    return Number((await git(root, ['rev-list', '--count', `${wt.base}..${wt.branch}`])).trim())
+    return Number((await git(root, ['rev-list', '--count', `refs/heads/${wt.base}..refs/heads/${wt.branch}`])).trim())
   } catch {
     return null
   }
@@ -90,6 +91,19 @@ export async function addWorktree(root: string, label: string, name?: string): P
   return { path, branch, base }
 }
 
+// Pin both ends so a later agent commit cannot change an open review.
+export async function reviewWorktree(root: string, wt: AgentWorktree): Promise<BranchReview> {
+  checked(wt)
+  const tip = (await git(root, ['rev-parse', '--verify', `refs/heads/${wt.branch}`])).trim()
+  const target = (await git(root, ['rev-parse', '--verify', `refs/heads/${wt.base}`])).trim()
+  const base = (await git(root, ['merge-base', target, tip])).trim()
+  const [count, changes] = await Promise.all([
+    git(root, ['rev-list', '--count', `${target}..${tip}`]),
+    git(root, ['diff', '--name-status', '-z', '-M', base, tip])
+  ])
+  return { base, tip, commits: Number(count.trim()), files: parseNameStatus(changes) }
+}
+
 /** What removing the worktree would lose. */
 export async function inspectWorktree(root: string, wt: AgentWorktree): Promise<WorktreeState> {
   checked(wt)
@@ -107,7 +121,8 @@ export async function removeWorktree(root: string, wt: AgentWorktree, force: boo
   if (await exists(wt.path)) await git(root, ['worktree', 'remove', ...(force ? ['--force'] : []), wt.path])
   await git(root, ['worktree', 'prune']).catch(() => {})
   try {
-    // -d, never -D: git refuses to delete a branch whose commits aren't merged.
+    // -d alone checks the upstream after a push, even if the base lacks the work.
+    if ((await aheadOfBase(root, wt)) !== 0) return { branchKept: true }
     await git(root, ['branch', '-d', wt.branch])
     return { branchKept: false }
   } catch {
@@ -119,38 +134,52 @@ export async function removeWorktree(root: string, wt: AgentWorktree, force: boo
   }
 }
 
-/** Merges the agent's committed work into its base branch, in the workspace folder. */
-export async function mergeWorktree(root: string, wt: AgentWorktree): Promise<{ commits: number }> {
-  checked(wt)
-  const workspace = await gitStatus(root)
-  if (workspace.branch !== wt.base) {
-    throw new Error(`The workspace is on ${workspace.branch ?? 'a detached HEAD'}. Check out ${wt.base} to merge into it.`)
-  }
+async function requireAgent(wt: AgentWorktree): Promise<void> {
   const agent = await gitStatus(wt.path)
+  if (!agent.repo || agent.branch !== wt.branch) {
+    throw new Error(`Check out ${wt.branch} in the agent worktree first.`)
+  }
+  if (await mergeHead(wt.path)) throw new Error('Finish the existing merge in the agent worktree first.')
   if (agent.changes.length > 0) {
     throw new Error(`The agent has ${agent.changes.length} uncommitted change(s). Commit them in its worktree first.`)
   }
+}
+
+async function mergeHead(root: string): Promise<string | null> {
+  return git(root, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']).then((s) => s.trim(), () => null)
+}
+
+/** Merges the agent's committed work into its base branch, in the workspace folder. */
+export async function mergeWorktree(root: string, wt: AgentWorktree): Promise<{ commits: number }> {
+  checked(wt)
+  const workspace = await gitStatus(root, true)
+  if (workspace.branch !== wt.base) {
+    throw new Error(`The workspace is on ${workspace.branch ?? 'a detached HEAD'}. Check out ${wt.base} to merge into it.`)
+  }
+  if (await mergeHead(root)) throw new Error('Finish the existing merge in the workspace first.')
+  if (workspace.changes.length) throw new Error('Commit or stash workspace changes before merging.')
+  await requireAgent(wt)
+  const tip = (await git(root, ['rev-parse', '--verify', `refs/heads/${wt.branch}`])).trim()
   const commits = await aheadOfBase(root, wt)
+  if (commits === null) throw new Error('Could not compare the agent and base branches.')
   if (commits === 0) throw new Error(`Nothing to merge: ${wt.branch} has no commits that ${wt.base} lacks.`)
   try {
-    await git(root, ['merge', '--no-ff', '--no-edit', wt.branch])
+    await git(root, ['merge', '--no-ff', '--no-edit', tip])
   } catch (e) {
     // git reports conflicts on stdout (and in the user's language), so look for the merge it left
     // half done rather than at the message.
-    const inProgress = await git(root, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']).then(
-      () => true,
-      () => false
-    )
-    if (!inProgress) throw e
-    await git(root, ['merge', '--abort']).catch(() => {})
+    if ((await mergeHead(root)) !== tip) throw e
+    await git(root, ['merge', '--abort'])
     throw new Error(`Merging would conflict with ${wt.base}. Ask the agent to merge ${wt.base} into its branch first.`)
   }
-  return { commits: commits ?? 0 }
+  return { commits }
 }
 
 /** Pushes the agent's branch and opens a PR for it with gh; returns the PR URL. */
 export async function openWorktreePr(root: string, wt: AgentWorktree): Promise<string> {
   checked(wt)
+  await requireAgent(wt)
+  if (!(await aheadOfBase(root, wt))) throw new Error('No agent commits to publish against this base.')
   const env = await gitEnv()
   const gh = resolveCommand('gh', env.PATH ?? '')
   if (!gh) throw new Error('Install the GitHub CLI (gh) and run `gh auth login` to open PRs.')

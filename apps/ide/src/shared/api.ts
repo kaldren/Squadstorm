@@ -49,6 +49,14 @@ export interface CloneResult {
   reused: boolean
 }
 
+/** Committed changes since the branches diverged, pinned to two commit IDs. */
+export interface BranchReview {
+  base: string
+  tip: string
+  commits: number
+  files: FileChange[]
+}
+
 /** What removing an agent's worktree would lose. */
 export interface WorktreeState {
   exists: boolean
@@ -106,11 +114,11 @@ export interface SquadstormApi {
     /** Files a commit changed, compared with its first parent. */
     commitFiles(root: string, hash: string): Promise<FileChange[]>
     /** A file before and after a commit. */
-    commitDiff(root: string, hash: string, path: string, from?: string): Promise<DiffSides>
+    commitDiff(root: string, hash: string, path: string, from?: string, base?: string): Promise<DiffSides>
     /** `from` is the old path of a renamed file. */
     diff(root: string, path: string, from?: string): Promise<DiffSides>
-    /** Stages everything and commits it, or only `paths` when given. */
-    commit(root: string, message: string, paths?: string[]): Promise<void>
+    /** Commits only the paths reviewed in Changes. */
+    commit(root: string, message: string, paths: string[]): Promise<void>
     /** Lines added and removed per changed file. */
     numstat(root: string): Promise<Record<string, LineStats>>
     /** Throws away a file's uncommitted change (new files go to the Trash). */
@@ -126,6 +134,7 @@ export interface SquadstormApi {
     add(root: string, label: string, name?: string): Promise<AgentWorktree>
     /** Why a typed branch name can't be used here, or null when it can. */
     checkName(root: string, name: string): Promise<string | null>
+    review(root: string, worktree: AgentWorktree): Promise<BranchReview>
     inspect(root: string, worktree: AgentWorktree): Promise<WorktreeState>
     /** `force` discards uncommitted changes. */
     remove(root: string, worktree: AgentWorktree, force: boolean): Promise<{ branchKept: boolean }>
@@ -141,10 +150,12 @@ export interface SquadstormApi {
     onClicked(listener: (agentId: string) => void): () => void
     /** How many agents are working: quitting while some are asks first. */
     working(count: number): void
+    unsaved(count: number): void
   }
   pty: {
     spawn(req: SpawnRequest): Promise<SpawnResult>
     write(id: string, data: string): void
+    paste(id: string, text: string, submit: boolean): Promise<boolean>
     resize(id: string, cols: number, rows: number): void
     kill(id: string): Promise<void>
     onData(listener: (id: string, data: string) => void): () => void

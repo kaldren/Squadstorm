@@ -42,7 +42,7 @@ const api: SquadstormApi = {
     status: (root) => ipcRenderer.invoke('git:status', root),
     log: (root) => ipcRenderer.invoke('git:log', root),
     commitFiles: (root, hash) => ipcRenderer.invoke('git:commitFiles', root, hash),
-    commitDiff: (root, hash, path, from) => ipcRenderer.invoke('git:commitDiff', root, hash, path, from),
+    commitDiff: (root, hash, path, from, base) => ipcRenderer.invoke('git:commitDiff', root, hash, path, from, base),
     diff: (root, path, from) => ipcRenderer.invoke('git:diff', root, path, from),
     commit: (root, message, paths) => ipcRenderer.invoke('git:commit', root, message, paths),
     numstat: (root) => ipcRenderer.invoke('git:numstat', root),
@@ -53,6 +53,7 @@ const api: SquadstormApi = {
   worktrees: {
     add: (root, label, name) => ipcRenderer.invoke('worktrees:add', root, label, name),
     checkName: (root, name) => ipcRenderer.invoke('worktrees:checkName', root, name),
+    review: (root, worktree) => ipcRenderer.invoke('worktrees:review', root, worktree),
     inspect: (root, worktree) => ipcRenderer.invoke('worktrees:inspect', root, worktree),
     remove: (root, worktree, force) => ipcRenderer.invoke('worktrees:remove', root, worktree, force),
     merge: (root, worktree) => ipcRenderer.invoke('worktrees:merge', root, worktree),
@@ -62,6 +63,7 @@ const api: SquadstormApi = {
     notify: (notice) => ipcRenderer.send('attention:notify', notice),
     badge: (count) => ipcRenderer.send('attention:badge', count),
     working: (count) => ipcRenderer.send('attention:working', count),
+    unsaved: (count) => ipcRenderer.send('attention:unsaved', count),
     onClicked: (listener) => {
       const handler = (_e: IpcRendererEvent, agentId: string) => listener(agentId)
       ipcRenderer.on('attention:clicked', handler)
@@ -69,6 +71,7 @@ const api: SquadstormApi = {
     }
   },
   pty: {
+    paste: (id, text, submit) => ipcRenderer.invoke('pty:paste', id, text, submit),
     spawn: (req) => ipcRenderer.invoke('pty:spawn', req),
     write: (id, data) => ipcRenderer.send('pty:write', id, data),
     resize: (id, cols, rows) => ipcRenderer.send('pty:resize', id, cols, rows),

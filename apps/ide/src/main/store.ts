@@ -7,6 +7,8 @@ import type { AppState } from '@shared/types'
 const file = () => join(app.getPath('userData'), 'state.json')
 
 export async function loadState(): Promise<AppState> {
+  // A failed temp-file write leaves the previous profile intact.
+  await saving?.catch(() => {})
   try {
     return normalizeState(JSON.parse(await readFile(file(), 'utf8')))
   } catch {
@@ -22,11 +24,25 @@ async function write(state: AppState): Promise<void> {
   await rename(tmp, file())
 }
 
-// Saves run one after another: overlapping writes to the same temp file could corrupt it.
-let saving: Promise<void> = Promise.resolve()
+// Coalesce bursts of edits. Only the most recent snapshot needs writing after the current one.
+let latest: AppState | null = null
+let saving: Promise<void> | null = null
+
+export const pendingSave = () => saving
+
+async function drain(): Promise<void> {
+  try {
+    while (latest) {
+      const state = latest
+      latest = null
+      await write(state)
+    }
+  } finally {
+    saving = null
+  }
+}
 
 export function saveState(state: AppState): Promise<void> {
-  const next = saving.then(() => write(state))
-  saving = next.catch(() => {})
-  return next
+  latest = state
+  return (saving ??= drain())
 }

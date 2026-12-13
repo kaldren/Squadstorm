@@ -391,3 +391,57 @@ test('the undo toast stays clickable on a small window', async () => {
   await expect.poll(() => read(s, 'f0.ts')).toBe(lines(40, { 2: 'change 0', 30: 'more 0' }))
   await s.app.close()
 })
+
+test('squad safety: checking all visible files excludes a late arrival', async () => {
+  const s = await open()
+  try {
+    await s.page.getByRole('tab', { name: 'changes' }).click()
+    await s.page.getByLabel('Commit message').fill('Visible only')
+    // Write and click before the debounced filesystem notification refreshes the list.
+    await s.page.getByRole('button', { name: 'Commit 3' }).evaluate(async (button, root) => {
+      await (window as any).api.files.write(root, 'late.txt', 'other work')
+      ;(button as HTMLButtonElement).click()
+    }, s.dir)
+    await expect.poll(() => git(s.dir, 'log', '-1', '--format=%s').trim()).toBe('Visible only')
+    expect(git(s.dir, 'status', '--porcelain').trim()).toBe('?? late.txt')
+  } finally {
+    await s.app.close()
+  }
+})
+
+test('squad workflow: commit all visible paths including staged deletions and renames', async () => {
+  const s = await open((dir) => {
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-qm', 'Setup')
+    git(dir, 'mv', 'c.ts', 'renamed.ts')
+    git(dir, 'rm', 'src/a.ts')
+  })
+  try {
+    await s.page.getByRole('tab', { name: 'changes' }).click()
+    await s.page.getByLabel('Commit message').fill('Rearrange')
+    await s.page.getByRole('button', { name: 'Commit 2' }).click()
+    await expect.poll(() => git(s.dir, 'log', '-1', '--format=%s').trim()).toBe('Rearrange')
+    expect(git(s.dir, 'ls-tree', '-r', '--name-only', 'HEAD').trim()).toBe('renamed.ts')
+    expect(git(s.dir, 'status', '--porcelain')).toBe('')
+  } finally {
+    await s.app.close()
+  }
+})
+
+test('squad safety: a nested workspace reviews and commits its own files only', async () => {
+  const dir = project()
+  const nested = join(dir, 'src')
+  const s = await open()
+  try {
+    const status = await s.page.evaluate(async (root) => (window as any).api.git.status(root), nested)
+    expect(status.changes).toEqual([{ path: 'a.ts', kind: 'M' }])
+    const diff = await s.page.evaluate(async (root) => (window as any).api.git.diff(root, 'a.ts'), nested)
+    expect(diff.original).toBe(lines(20))
+    expect(diff.modified).toContain('agent change one')
+    await s.page.evaluate(async (root) => (window as any).api.git.commit(root, 'Nested', ['a.ts']), nested)
+    expect(git(dir, 'show', '--name-only', '--format=', 'HEAD').trim()).toBe('src/a.ts')
+    expect(git(dir, 'status', '--porcelain')).toContain('?? c.ts')
+  } finally {
+    await s.app.close()
+  }
+})
