@@ -11,13 +11,22 @@ export async function git(root: string, args: string[]): Promise<string> {
   return run(file, args, env, root)
 }
 
-export async function gitStatus(root: string): Promise<GitStatus> {
+export async function gitStatus(root: string, wholeRepo = false): Promise<GitStatus> {
   try {
-    const [out, remotes] = await Promise.all([
-      git(root, ['status', '--porcelain=v1', '-b', '-z', '--untracked-files=all']),
-      git(root, ['remote'])
+    // Porcelain always reports repo-relative paths, even when the workspace is a subdirectory.
+    const [out, remotes, prefix] = await Promise.all([
+      git(root, ['status', '--porcelain=v1', '-b', '-z', '--untracked-files=all', ...(wholeRepo ? [] : ['--', '.'])]),
+      git(root, ['remote']),
+      wholeRepo ? '' : git(root, ['rev-parse', '--show-prefix']).then((s) => s.replace(/\n$/, ''))
     ])
-    return { ...parseStatus(out), remote: remotes.trim().length > 0 }
+    const status = parseStatus(out)
+    if (prefix) {
+      for (const change of status.changes) {
+        change.path = change.path.slice(prefix.length)
+        if (change.from) change.from = change.from.slice(prefix.length)
+      }
+    }
+    return { ...status, remote: remotes.trim().length > 0 }
   } catch {
     return NOT_A_REPO
   }
@@ -53,8 +62,10 @@ export async function gitCommitFiles(root: string, hash: string): Promise<FileCh
 }
 
 /** A file before and after a commit. `from` is its old path if the commit renamed it. */
-export async function gitCommitDiff(root: string, hash: string, path: string, from?: string): Promise<DiffSides> {
-  const base = await parentOf(root, hash)
+export async function gitCommitDiff(root: string, hash: string, path: string, from?: string, against?: string): Promise<DiffSides> {
+  const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+  if (!oid.test(hash) || (against !== undefined && !oid.test(against))) throw new Error('Invalid commit ID.')
+  const base = against ?? await parentOf(root, hash)
   const [original, modified] = await Promise.all([
     git(root, ['show', `${base}:${from ?? path}`]).catch(() => ''),
     git(root, ['show', `${hash}:${path}`]).catch(() => '')
@@ -64,28 +75,28 @@ export async function gitCommitDiff(root: string, hash: string, path: string, fr
 
 export async function gitDiff(root: string, path: string, from?: string): Promise<DiffSides> {
   const [original, modified] = await Promise.all([
-    git(root, ['show', `HEAD:${from ?? path}`]).catch(() => ''),
+    git(root, ['show', `HEAD:./${from ?? path}`]).catch(() => ''),
     readFile(resolveInside(root, path), 'utf8').catch(() => '')
   ])
   return { original, modified }
 }
 
-/**
- * Commits every change in the working tree, like `git commit -am` plus new files; or, given `paths`,
- * only those (other changes stay uncommitted, staged or not).
- */
-export async function gitCommit(root: string, message: string, paths?: string[]): Promise<void> {
+/** Commit only listed paths, preserving any unrelated changes already staged. */
+export async function gitCommit(root: string, message: string, paths: string[]): Promise<void> {
   if (!message.trim()) throw new Error('Write a commit message first.')
-  if (paths) {
-    if (paths.length === 0) throw new Error('Pick at least one file to commit.')
-    paths.forEach((p) => resolveInside(root, p))
-    // Literal pathspecs: `app/[id]/page.tsx` or `:x` are file names here, not patterns.
-    await git(root, ['--literal-pathspecs', 'add', '-A', '--', ...paths])
-    await git(root, ['--literal-pathspecs', 'commit', '-m', message, '--', ...paths])
-    return
+  if (!paths.length) throw new Error('Pick at least one file to commit.')
+  paths.forEach((p) => resolveInside(root, p))
+  // commit --only reads tracked paths from disk, even staged deletions and both sides of renames.
+  // Only new files need adding. Never let a file replaced by a directory expand to other paths.
+  const listed = await git(root, ['--literal-pathspecs', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...paths])
+  const selected = new Set(paths)
+  if (listed.split('\0').some((path) => path && !selected.has(path))) {
+    throw new Error('The selected files changed. Review the list again.')
   }
-  await git(root, ['add', '-A'])
-  await git(root, ['commit', '-m', message])
+  const others = await git(root, ['--literal-pathspecs', 'ls-files', '-z', '--others', '--exclude-standard', '--', ...paths])
+  const added = others.split('\0').filter((path) => path && selected.has(path))
+  if (added.length) await git(root, ['--literal-pathspecs', 'add', '--intent-to-add', '--', ...added])
+  await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', message, '--', ...paths])
 }
 
 /** Lines added and removed per changed file, untracked files included; null counts for binary files. */
@@ -94,7 +105,7 @@ export async function gitNumstat(root: string): Promise<Record<string, LineStats
     () => true,
     () => false
   )
-  const stats = parseNumstat(await git(root, ['diff', '--numstat', '-z', hasHead ? 'HEAD' : EMPTY_TREE]))
+  const stats = parseNumstat(await git(root, ['diff', '--relative', '--numstat', '-z', hasHead ? 'HEAD' : EMPTY_TREE]))
   // Untracked files aren't in the diff: every line is added.
   for (const change of (await gitStatus(root)).changes) {
     if (change.path in stats || change.kind !== 'A') continue

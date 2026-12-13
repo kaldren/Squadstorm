@@ -1,7 +1,10 @@
 import type { AgentConfig, Workspace } from './types'
 
 /** The folder an agent works in. */
-export const agentFolder = (agent: AgentConfig, workspace: Workspace) => agent.worktree?.path ?? workspace.path
+export function agentFolder(agent: AgentConfig, workspace: Workspace): string {
+  const owner = agent.terminalFor ? workspace.agents.find((a) => a.id === agent.terminalFor) : agent
+  return owner?.worktree?.path ?? workspace.path
+}
 
 /**
  * Whether an agent's newest session in its folder is surely its own: no other agent of the same CLI

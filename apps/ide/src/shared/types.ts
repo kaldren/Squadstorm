@@ -18,6 +18,8 @@ export interface AgentConfig {
   name?: string
   /** Set when the agent works in its own worktree instead of the workspace folder. */
   worktree?: AgentWorktree
+  /** A shell sharing an isolated agent's checkout. Only the owner manages the branch. */
+  terminalFor?: string
   /** It has run before, so the next launch resumes its conversation. */
   started?: boolean
   /** The CLI session it resumes, when not its own id (after its first session couldn't be resumed). */
@@ -26,7 +28,19 @@ export interface AgentConfig {
   sharedFolder?: boolean
 }
 
+export const TASK_STATES = ['To do', 'In progress', 'Blocked', 'Review', 'Done'] as const
+
+export interface Task {
+  id: string
+  title: string
+  instructions: string
+  ownerId?: string
+  status: (typeof TASK_STATES)[number]
+}
+
 export interface Workspace {
+  brief?: string
+  tasks?: Task[]
   id: string
   name: string
   path: string

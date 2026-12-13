@@ -10,9 +10,9 @@ import { gitCommit, gitCommitDiff, gitCommitFiles, gitDiff, gitDiscard, gitDisca
 import { cloneRepo, githubStatus, listRepos } from './github'
 import { PtyManager } from './pty'
 import { allFiles, searchWorkspace } from './search'
-import { addWorktree, checkName, inspectWorktree, mergeWorktree, openWorktreePr, removeWorktree } from './worktrees'
+import { addWorktree, checkName, inspectWorktree, mergeWorktree, openWorktreePr, removeWorktree, reviewWorktree } from './worktrees'
 import { migrateFromOldNames } from './migrate'
-import { loadState, saveState } from './store'
+import { loadState, pendingSave, saveState } from './store'
 
 // e2e tests: the quit question answers `__squadstormQuitAnswer` (quit unless a test says otherwise)
 // and is counted; a test can still replace this with its own stub.
@@ -90,6 +90,7 @@ function notify(input: AttentionNotice): void {
 
 /** How many agents are working, as last reported by the window. */
 let workingCount = 0
+let unsavedCount = 0
 /** Set once the user agreed to stop working agents (or none were working), so nobody asks twice. */
 let stopConfirmed = false
 
@@ -98,15 +99,20 @@ let quitting = false
 
 /** Quitting or closing the window stops every agent. With some still working, ask first. */
 function confirmStop(): boolean {
-  if (stopConfirmed || workingCount === 0) return true
-  const message = `${workingCount} agent${workingCount === 1 ? ' is' : 's are'} still working`
+  if (stopConfirmed || (workingCount === 0 && unsavedCount === 0)) return true
+  const message = unsavedCount
+    ? `${unsavedCount} file${unsavedCount === 1 ? ' has' : 's have'} unsaved edits`
+    : `${workingCount} agent${workingCount === 1 ? ' is' : 's are'} still working`
   const options = {
     type: 'warning' as const,
     buttons: [quitting ? 'Quit' : 'Close', 'Cancel'],
     defaultId: 1,
     cancelId: 1,
     message,
-    detail: `${quitting ? 'Quitting' : 'Closing the window'} stops them in the middle of their work.`
+    detail: [
+      unsavedCount ? 'Any unsaved edits will be lost.' : '',
+      workingCount ? `${quitting ? 'Quitting' : 'Closing the window'} stops ${workingCount} working agent(s).` : ''
+    ].filter(Boolean).join(' ')
   }
   const answer = mainWindow ? dialog.showMessageBoxSync(mainWindow, options) : dialog.showMessageBoxSync(options)
   stopConfirmed = answer === 0
@@ -151,6 +157,7 @@ function createWindow(): void {
   mainWindow.webContents.on('did-start-loading', () => {
     setBadge(0)
     workingCount = 0
+    unsavedCount = 0
   })
 
   // Links printed by agents (auth URLs, docs) open in the real browser, never inside the app.
@@ -183,6 +190,7 @@ function createWindow(): void {
     // A new window starts over: its agents get the question again.
     stopConfirmed = false
     workingCount = 0
+    unsavedCount = 0
   })
 }
 
@@ -230,12 +238,12 @@ function registerIpc(): void {
   ipcMain.handle('git:status', (_e, root: string) => gitStatus(root))
   ipcMain.handle('git:log', (_e, root: string) => gitLog(root))
   ipcMain.handle('git:commitFiles', (_e, root: string, hash: string) => gitCommitFiles(root, hash))
-  ipcMain.handle('git:commitDiff', (_e, root: string, hash: string, path: string, from?: string) =>
-    gitCommitDiff(root, hash, path, from)
+  ipcMain.handle('git:commitDiff', (_e, root: string, hash: string, path: string, from?: string, base?: string) =>
+    gitCommitDiff(root, hash, path, from, base)
   )
   ipcMain.handle('git:diff', (_e, root: string, path: string, from?: string) => gitDiff(root, path, from))
   ipcMain.handle('git:commit', (_e, root: string, message: string, paths?: string[]) =>
-    gitCommit(root, message, Array.isArray(paths) ? paths.map(String) : undefined)
+    gitCommit(root, message, Array.isArray(paths) ? paths.map(String) : [])
   )
   ipcMain.handle('git:numstat', (_e, root: string) => gitNumstat(root))
   ipcMain.handle('git:discard', (_e, root: string, change: FileChange) => gitDiscard(root, change))
@@ -251,6 +259,7 @@ function registerIpc(): void {
     addWorktree(root, label, typeof name === 'string' ? name : undefined)
   )
   ipcMain.handle('worktrees:checkName', (_e, root: string, name: string) => checkName(root, name))
+  ipcMain.handle('worktrees:review', (_e, root: string, wt: AgentWorktree) => reviewWorktree(root, wt))
   ipcMain.handle('worktrees:inspect', (_e, root: string, wt: AgentWorktree) => inspectWorktree(root, wt))
   ipcMain.handle('worktrees:remove', (_e, root: string, wt: AgentWorktree, force: boolean) =>
     removeWorktree(root, wt, force === true)
@@ -264,6 +273,10 @@ function registerIpc(): void {
     workingCount = Number.isInteger(count) && (count as number) > 0 ? (count as number) : 0
   })
 
+  ipcMain.on('attention:unsaved', (_e, count: number) => {
+    unsavedCount = Number.isInteger(count) && count > 0 ? count : 0
+  })
+  ipcMain.handle('pty:paste', (_e, id: string, text: string, submit: boolean) => ptys.paste(id, text, submit === true))
   ipcMain.handle('pty:spawn', (_e, req: SpawnRequest) => ptys.spawn(req))
   ipcMain.handle('pty:kill', (_e, id: string) => ptys.kill(id))
   ipcMain.on('pty:write', (_e, id: string, data: string) => ptys.write(id, data))
@@ -291,6 +304,12 @@ app.on('before-quit', (e) => {
   quitting = false
   if (!confirmed) {
     e.preventDefault()
+    return
+  }
+  const saving = pendingSave()
+  if (saving) {
+    e.preventDefault()
+    void saving.then(() => app.quit(), () => { stopConfirmed = false })
     return
   }
   ptys.killAll()

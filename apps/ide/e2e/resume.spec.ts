@@ -173,3 +173,62 @@ test('closing the window asks too, through the real dialog call', async () => {
   await app.close()
 })
 
+
+test('squad workflow: a task survives restart and cannot disappear into a stopped tile', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'squadstorm-e2e-data-'))
+  let app = await launch(profile)
+  let page = await setup(app, 1)
+  await page.getByRole('tab', { name: 'Tasks' }).click()
+  await page.getByLabel('Project brief').fill('Local calendar')
+  await page.getByText('Create first task').click()
+  await page.getByLabel('Task title').fill('Review dates')
+  await page.getByRole('combobox', { name: 'Owner' }).selectOption({ index: 1 })
+  await page.getByRole('combobox', { name: 'Status' }).selectOption('Blocked')
+  await expect.poll(() => page.evaluate(async () => (await (window as any).api.state.load()).workspaces[0].tasks?.[0].status)).toBe('Blocked')
+  await app.close()
+
+  app = await launch(profile)
+  try {
+    page = await app.firstWindow()
+    const tile = page.getByTestId('agent-tile')
+    await expect.poll(() => output(app, tile)).toContain('--resume')
+    expect(await output(app, tile)).not.toContain('Review dates')
+    await tile.click()
+    await page.keyboard.press('Control+d')
+    await expect(tile.getByRole('button', { name: 'Restart' })).toBeVisible()
+    await page.getByRole('tab', { name: 'Tasks' }).click()
+    await expect(page.getByLabel('Project brief')).toHaveValue('Local calendar')
+    await expect(page.getByLabel('Task title')).toHaveValue('Review dates')
+    await expect(page.getByRole('combobox', { name: 'Status' })).toHaveValue('Blocked')
+    await page.getByRole('button', { name: 'Paste into Claude 1' }).click()
+    await expect(page.getByRole('alert')).toContainText('unavailable')
+  } finally {
+    await app.close()
+  }
+})
+
+test('squad safety: quitting drains queued task edits', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'squadstorm-e2e-data-'))
+  let app = await launch(profile)
+  const page = await setup(app, 1)
+  await page.getByRole('tab', { name: 'Tasks' }).click()
+  await page.getByText('Create first task').click()
+  await page.getByLabel('Task title').fill('Finish the calendar')
+  // Many input events in one turn while disk writes are still pending.
+  await page.getByLabel('Instructions and handoff').evaluate((field) => {
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    for (let i = 1; i <= 150; i++) {
+      set.call(field, 'Instruction ' + i)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+  })
+  await app.close()
+  app = await launch(profile)
+  try {
+    const reopened = await app.firstWindow()
+    await reopened.getByRole('tab', { name: 'Tasks' }).click()
+    await expect(reopened.getByLabel('Instructions and handoff')).toHaveValue('Instruction 150')
+  } finally {
+    await app.close()
+  }
+})

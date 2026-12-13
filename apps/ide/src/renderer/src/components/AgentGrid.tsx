@@ -1,6 +1,6 @@
 import { useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { displayName, evenSplit, gridRows, resizeSplit } from '@shared/layout'
-import { soleInFolder } from '@shared/sessions'
+import { agentFolder, soleInFolder } from '@shared/sessions'
 import type { Workspace } from '@shared/types'
 import { useAttention } from '../stores/attention'
 import { useWorkspaces } from '../stores/workspaces'
@@ -121,7 +121,7 @@ export function AgentGrid({ workspace, hidden }: { workspace: Workspace; hidden:
                 ) : (
                   <AgentTerminal
                     agent={agent}
-                    cwd={agent.worktree?.path ?? workspace.path}
+                    cwd={agentFolder(agent, workspace)}
                     workspaceId={workspace.id}
                     workspacePath={workspace.path}
                     workspaceName={workspace.name}

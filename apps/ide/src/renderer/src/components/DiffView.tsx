@@ -34,8 +34,8 @@ interface Props {
   root: string
   change: FileChange
   /** Show what this commit did to the file instead of the uncommitted change. */
-  commit?: Commit
-  onOpenFile(path: string): void
+  commit?: Pick<Commit, 'hash' | 'shortHash' | 'subject'> & { base?: string }
+  onOpenFile?(path: string): void
   /** ⌘L: send these lines of the file (or all of it) to an agent. */
   onSend?(path: string, from?: number, to?: number): void
 }
@@ -57,7 +57,7 @@ export function DiffView({ root, change, commit, onOpenFile, onSend }: Props) {
     const render = async () => {
       try {
         const { original, modified } = commit
-          ? await window.api.git.commitDiff(root, commit.hash, change.path, change.from)
+          ? await window.api.git.commitDiff(root, commit.hash, change.path, change.from, commit.base)
           : await window.api.git.diff(root, change.path, change.from)
         const lang = await languageFor(change.path)
         if (cancelled) return
@@ -105,7 +105,7 @@ export function DiffView({ root, change, commit, onOpenFile, onSend }: Props) {
             in <span className="font-mono">{commit.shortHash}</span> {commit.subject}
           </span>
         )}
-        {!commit && change.kind !== 'D' && (
+        {onOpenFile && !commit && change.kind !== 'D' && (
           <button
             className="ml-auto shrink-0 rounded px-2 py-0.5 text-muted hover:bg-raised hover:text-fg"
             onClick={() => onOpenFile(change.path)}

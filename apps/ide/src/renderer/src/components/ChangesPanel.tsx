@@ -93,9 +93,9 @@ export function ChangesPanel({ root, status, loaded, statusError, refresh, selec
   const checked = new Set(status.changes.map((c) => c.path).filter((p) => !unchecked.has(p)))
   const partial = checked.size < status.changes.length
   const canCommit = checked.size > 0 && message.trim() !== '' && busy === null
-  // With every file checked this is today's commit-all; otherwise only the checked files go in.
+  // Snapshot the listed paths even when all are checked. Other agents may still be adding files.
   const commit = () =>
-    canCommit && act('commit', () => window.api.git.commit(root, message, partial ? commitPathspec(status.changes, checked) : undefined))
+    canCommit && act('commit', () => window.api.git.commit(root, message, commitPathspec(status.changes, checked)))
   const discard = (change: FileChange) => {
     const what =
       change.kind === 'A'

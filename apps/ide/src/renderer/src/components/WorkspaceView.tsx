@@ -4,12 +4,15 @@ import { PROVIDERS, PROVIDER_IDS } from '@shared/providers'
 import type { Provider } from '@shared/providers'
 import type { Workspace } from '@shared/types'
 import { isolates, useWorkspaces, type View } from '../stores/workspaces'
+import { BranchReview } from './BranchReview'
+import { Tasks } from './Tasks'
 import { AgentGrid } from './AgentGrid'
 import { BranchNamePrompt } from './BranchNamePrompt'
 import { CodeView } from './CodeView'
 
 const VIEWS: { id: View; label: string }[] = [
   { id: 'agents', label: 'Agents' },
+  { id: 'tasks', label: 'Tasks' },
   { id: 'code', label: 'Code' }
 ]
 
@@ -48,6 +51,8 @@ export function WorkspaceView({ workspace, hidden }: { workspace: Workspace; hid
   const setIsolate = useWorkspaces((s) => s.setIsolate)
   const availability = useWorkspaces((s) => s.availability)
   const view = useWorkspaces((s) => s.views[workspace.id] ?? 'agents')
+  const reviewId = useWorkspaces((s) => s.reviewing[workspace.id])
+  const review = workspace.agents.find((a) => a.id === reviewId)?.worktree
   const setView = useWorkspaces((s) => s.setView)
   const setCodeScope = useWorkspaces((s) => s.setCodeScope)
   const isolationBlocker = useIsolationBlocker(workspace.path)
@@ -66,10 +71,10 @@ export function WorkspaceView({ workspace, hidden }: { workspace: Workspace; hid
   const ownsOpen =
     openRoot !== undefined && (openRoot === workspace.path || workspace.agents.some((a) => a.worktree?.path === openRoot))
   useEffect(() => {
-    if (!ownsOpen || !openRoot) return
+    if (hidden || !ownsOpen || !openRoot) return
     setCodeScope(workspace.id, openRoot)
     setView(workspace.id, 'code')
-  }, [ownsOpen, openRoot, workspace.id, setCodeScope, setView])
+  }, [hidden, ownsOpen, openRoot, workspace.id, setCodeScope, setView])
 
   // The Code view shows the workspace or one isolated agent's worktree.
   const scopes = [
@@ -88,18 +93,18 @@ export function WorkspaceView({ workspace, hidden }: { workspace: Workspace; hid
   return (
     // Hidden, not unmounted: background workspaces keep their terminals attached.
     <div className={`${hidden ? 'hidden' : 'flex'} h-full flex-col`}>
-      <header className="drag flex h-10 shrink-0 items-center gap-3 border-b border-line px-4">
-        <span className="text-sm font-semibold">{workspace.name}</span>
-        <span className="truncate text-xs text-muted" title={workspace.path}>
+      <header className="drag @container flex min-h-10 shrink-0 items-center gap-3 border-b border-line px-4 py-1">
+        <span className="hidden max-w-44 truncate text-sm font-semibold @[700px]:block">{workspace.name}</span>
+        <span className="hidden truncate text-xs text-muted @[800px]:block" title={workspace.path}>
           {workspace.path}
         </span>
-        <div className="no-drag ml-auto flex items-center gap-2">
-          {view === 'agents' && (
+        <div className="no-drag ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
+          {view === 'agents' && !review && (
             <label
               className={`flex items-center gap-1.5 text-xs ${isolationBlocker ? 'text-muted/60' : 'text-muted hover:text-fg'}`}
               title={
                 isolationBlocker ??
-                'New agents get their own git worktree and branch, so parallel tasks never touch each other. Terminals stay in the workspace folder.'
+                'New agents get their own git worktree and branch, so parallel tasks never touch each other. Use an agent’s menu to open a terminal in its worktree.'
               }
             >
               <input
@@ -114,7 +119,7 @@ export function WorkspaceView({ workspace, hidden }: { workspace: Workspace; hid
               Own worktree
             </label>
           )}
-          {view === 'agents' &&
+          {view === 'agents' && !review &&
             PROVIDER_IDS.map((p) => (
               <span key={p} className="relative">
                 <button
@@ -169,9 +174,11 @@ export function WorkspaceView({ workspace, hidden }: { workspace: Workspace; hid
           </div>
         </div>
       </header>
-      <AgentGrid workspace={workspace} hidden={view !== 'agents'} />
+      {view === 'tasks' && <Tasks workspace={workspace} />}
+      {review && <BranchReview root={workspace.path} worktree={review} onClose={() => setView(workspace.id, 'agents')} />}
+      <AgentGrid workspace={workspace} hidden={view !== 'agents' || !!review} />
       {mounted.map((root) => (
-        <CodeView key={root} root={root} hidden={view !== 'code' || root !== scope} />
+        <CodeView key={root} workspaceId={workspace.id} root={root} hidden={hidden || view !== 'code' || root !== scope} />
       ))}
     </div>
   )

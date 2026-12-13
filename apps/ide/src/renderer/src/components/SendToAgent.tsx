@@ -1,9 +1,10 @@
 import { useMemo, useState, type KeyboardEvent } from 'react'
 import { displayName } from '@shared/layout'
-import { bracketedPaste, formatReference } from '@shared/links'
+import { formatReference } from '@shared/links'
 import { PROVIDERS } from '@shared/providers'
 import { useAttention } from '../stores/attention'
-import { useWorkspaces, workspaceOf, type SendRequest } from '../stores/workspaces'
+import { agentFolder } from '@shared/sessions'
+import { useWorkspaces, type SendRequest } from '../stores/workspaces'
 
 /**
  * Picks the agent that receives a reference to some code, with an optional note. The reference is
@@ -11,27 +12,33 @@ import { useWorkspaces, workspaceOf, type SendRequest } from '../stores/workspac
  */
 export function SendToAgent({ request, onClose }: { request: SendRequest; onClose(): void }) {
   const workspaces = useWorkspaces((s) => s.workspaces)
-  const workspace = workspaceOf(workspaces, request.root)
+  const active = useWorkspaces((s) => s.activeWorkspaceId)
+  const workspace = workspaces.find((w) => w.id === active)
   // Agents first, then plain terminals.
   const targets = useMemo(
     () => [...(workspace?.agents ?? [])].sort((a, b) => Number(!!PROVIDERS[a.provider].shell) - Number(!!PROVIDERS[b.provider].shell)),
     [workspace]
   )
   const lastFocused = useAttention.getState().lastFocused
-  const [selected, setSelected] = useState(() => {
+  const [targetId, select] = useState(() => {
     const i = targets.findIndex((t) => t.id === lastFocused && !PROVIDERS[t.provider].shell)
-    return i >= 0 ? i : 0
+    return targets[Math.max(0, i)]?.id
   })
+  const selected = targets.findIndex((t) => t.id === targetId)
+  const setSelected = (index: number) => select(targets[index]?.id)
+  const [error, setError] = useState('')
   const [note, setNote] = useState('')
   const reference = formatReference(request.path, request.from, request.to)
 
-  const send = (submit: boolean) => {
+  const send = async (submit: boolean) => {
     const target = targets[selected]
     if (!workspace || !target) return
-    window.api.pty.write(target.id, bracketedPaste(formatReference(request.path, request.from, request.to, note)))
-    // Enter as its own keystroke, after the paste has landed: some CLIs fold a CR that arrives with a
-    // paste into the pasted text.
-    if (submit) setTimeout(() => window.api.pty.write(target.id, '\r'), 80)
+    const path = agentFolder(target, workspace) === request.root ? request.path : `${request.root}/${request.path}`
+    const text = formatReference(path, request.from, request.to, note)
+    if (!(await window.api.pty.paste(target.id, text, submit).catch(() => false))) {
+      setError(`${displayName(target)} is unavailable. Restart it or choose another tile.`)
+      return
+    }
     const { setView } = useWorkspaces.getState()
     setView(workspace.id, 'agents')
     useAttention.getState().requestFocus(target.id)
@@ -41,7 +48,7 @@ export function SendToAgent({ request, onClose }: { request: SendRequest; onClos
   const onKeyDown = (e: KeyboardEvent) => {
     const move = (by: number) => {
       e.preventDefault()
-      if (targets.length > 0) setSelected((s) => (s + by + targets.length) % targets.length)
+      if (targets.length > 0) setSelected((selected + by + targets.length) % targets.length)
     }
     if (e.key === 'ArrowDown') move(1)
     else if (e.key === 'ArrowUp') move(-1)
@@ -90,6 +97,7 @@ export function SendToAgent({ request, onClose }: { request: SendRequest; onClos
             ))
           )}
         </div>
+        {error && <p role="alert" className="px-3 py-1 text-xs text-danger">{error}</p>}
         <input
           autoFocus
           data-testid="send-note"

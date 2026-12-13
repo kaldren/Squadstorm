@@ -82,6 +82,12 @@ export function AgentTerminal({
   const [editingName, setEditingName] = useState(false)
   const provider = PROVIDERS[agent.provider]
   const name = displayName(agent)
+  const assignedTask = useWorkspaces((s) => s.workspaces.find((w) => w.id === workspaceId)?.tasks?.find(
+    (t) => t.ownerId === agent.id && t.status !== 'Done' && t.title.trim()
+  ))
+  const branch = useWorkspaces((s) => agent.terminalFor
+    ? s.workspaces.find((w) => w.id === workspaceId)?.agents.find((a) => a.id === agent.terminalFor)?.worktree?.branch
+    : agent.worktree?.branch)
   // Notification text uses the latest names without restarting the terminal.
   const namesRef = useRef({ label: name, workspaceName })
   namesRef.current = { label: name, workspaceName }
@@ -297,7 +303,7 @@ export function AgentTerminal({
   return (
     <div
       ref={rootRef}
-      className={`${hidden ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-bg ${
+      className={`${hidden ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-bg [container-type:size] ${
         reorder?.dropTarget
           ? 'border-accent ring-2 ring-accent/40'
           : waiting
@@ -375,9 +381,22 @@ export function AgentTerminal({
             termRef.current?.focus()
           }}
         />
-        {agent.worktree && (
-          <span className="truncate font-mono text-[11px] text-muted" title={agent.worktree.path} data-testid="agent-branch">
-            {agent.worktree.branch}
+        {assignedTask && (
+          <button
+            className="max-w-[30%] truncate rounded bg-accent/10 px-1.5 py-0.5 text-[11px] text-accent hover:bg-accent/20"
+            title={`${assignedTask.status} · ${assignedTask.title}`}
+            onClick={() => {
+              const store = useWorkspaces.getState()
+              store.selectTask(workspaceId, assignedTask.id)
+              store.setView(workspaceId, 'tasks')
+            }}
+          >
+            {assignedTask.title}
+          </button>
+        )}
+        {branch && (
+          <span className="truncate font-mono text-[11px] text-muted" title={cwd} data-testid="agent-branch">
+            {branch}
           </span>
         )}
         {status !== 'running' ? (
@@ -389,7 +408,7 @@ export function AgentTerminal({
         )}
         <div className="ml-auto flex items-center gap-1">
           {agent.worktree && (
-            <WorktreeMenu workspaceId={workspaceId} workspacePath={workspacePath} worktree={agent.worktree} label={name} />
+            <WorktreeMenu ownerId={agent.id} workspaceId={workspaceId} workspacePath={workspacePath} worktree={agent.worktree} label={name} />
           )}
           {(status === 'exited' || status === 'error') && (
             <button
@@ -579,6 +598,7 @@ const ipcMessage = (e: unknown) => (e as Error).message.replace(/^Error invoking
 
 /** The ⋯ menu of an isolated agent: bring its work back, or look at it. */
 function WorktreeMenu({
+  ownerId,
   workspaceId,
   workspacePath,
   worktree,
@@ -586,6 +606,7 @@ function WorktreeMenu({
 }: {
   workspaceId: string
   workspacePath: string
+  ownerId: string
   worktree: NonNullable<AgentConfig['worktree']>
   label: string
 }) {
@@ -622,6 +643,25 @@ function WorktreeMenu({
   }
 
   const items: { label: string; testId: string; run(): void }[] = [
+    {
+      label: 'Review branch',
+      testId: 'agent-review',
+      run: () => {
+        setOpen(false)
+        useWorkspaces.getState().reviewBranch(workspaceId, ownerId)
+      }
+    },
+    {
+      label: 'Open terminal here',
+      testId: 'agent-terminal-here',
+      run: () => {
+        setOpen(false)
+        const store = useWorkspaces.getState()
+        store.addTerminal(workspaceId, ownerId)
+        const shell = useWorkspaces.getState().workspaces.find((w) => w.id === workspaceId)?.agents.at(-1)
+        if (shell?.terminalFor === ownerId) useAttention.getState().requestFocus(shell.id)
+      }
+    },
     {
       label: `Merge into ${worktree.base}`,
       testId: 'agent-merge',
@@ -667,7 +707,7 @@ function WorktreeMenu({
         {busy ? '…' : '⋯'}
       </button>
       {open && (
-        <div role="menu" className="absolute top-6 right-0 z-30 w-48 rounded-md border border-line bg-panel py-1 shadow-xl">
+        <div role="menu" className="absolute top-6 right-0 z-30 max-h-[calc(100cqh-36px)] w-48 overflow-auto rounded-md border border-line bg-panel py-1 shadow-xl">
           {items.map((item) => (
             <button
               key={item.testId}

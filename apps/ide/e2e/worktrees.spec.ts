@@ -6,7 +6,8 @@ import { basename, join } from 'node:path'
 
 // Stand-in for the agent CLIs: says where it runs and on which branch, then runs whatever the test
 // types, so the test can make an agent write and commit files in its own folder.
-const FAKE_AGENT = 'echo "pwd=$(pwd)"; echo "branch=$(git branch --show-current)"; exec sh'
+// Report the checkout as one startup message. Git can take longer than the first PTY read.
+const FAKE_AGENT = 'printf "pwd=%s\\nbranch=%s\\n" "$(pwd)" "$(git branch --show-current)"; exec sh'
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' })
 
@@ -36,7 +37,7 @@ interface Session {
   answers: boolean[]
 }
 
-async function launch(project: string): Promise<Session> {
+async function launch(project: string, command = FAKE_AGENT): Promise<Session> {
   const app = await electron.launch({
     args: ['.'],
     env: {
@@ -44,7 +45,7 @@ async function launch(project: string): Promise<Session> {
       SQUADSTORM_E2E: '1',
       SQUADSTORM_USER_DATA: mkdtempSync(join(tmpdir(), 'squadstorm-e2e-data-')),
       SQUADSTORM_WORKTREES_DIR: realpathSync(mkdtempSync(join(tmpdir(), 'squadstorm-e2e-worktrees-'))),
-      SQUADSTORM_AGENT_CMD: FAKE_AGENT
+      SQUADSTORM_AGENT_CMD: command
     }
   })
   await app.evaluate(({ dialog }, folder) => {
@@ -439,4 +440,274 @@ test('a renamed agent keeps its branch', async () => {
   await expect(tile).toHaveCount(1)
 
   await s.app.close()
+})
+
+test('squad safety: a published branch is kept until its base includes the work', async () => {
+  const project = repo()
+  const remote = mkdtempSync(join(tmpdir(), 'squadstorm-remote-'))
+  git(remote, 'init', '--bare', '-q')
+  git(project, 'remote', 'add', 'origin', remote)
+  const s = await launch(project)
+  try {
+    await start(s)
+    const folder = await cwdOf(s.app, s.page.getByTestId('agent-tile'))
+    const branch = git(folder, 'branch', '--show-current').trim()
+    git(folder, 'commit', '--allow-empty', '-qm', 'Unmerged')
+    git(folder, 'push', '-qu', 'origin', branch)
+    await s.page.getByRole('button', { name: 'Remove Claude 1' }).click()
+    await expect(s.page.getByTestId('agent-tile')).toHaveCount(0)
+    expect(git(project, 'branch', '--list', branch)).toContain(branch)
+  } finally {
+    await s.app.close()
+  }
+})
+
+test('squad safety: a merge started elsewhere survives an agent merge attempt', async () => {
+  const project = repo()
+  const s = await launch(project)
+  try {
+    await start(s)
+    const tile = s.page.getByTestId('agent-tile')
+    git(await cwdOf(s.app, tile), 'commit', '--allow-empty', '-qm', 'Agent')
+    git(project, 'switch', '-qc', 'unrelated')
+    writeFileSync(join(project, 'README.md'), 'other\n')
+    git(project, 'commit', '-qam', 'other')
+    git(project, 'switch', '-q', 'main')
+    writeFileSync(join(project, 'README.md'), 'mine\n')
+    git(project, 'commit', '-qam', 'mine')
+    expect(() => git(project, 'merge', 'unrelated')).toThrow()
+    const before = git(project, 'ls-files', '-u')
+    expect(before).toBeTruthy()
+    await tile.getByTestId('agent-menu').click()
+    await s.page.getByTestId('agent-merge').click()
+    await expect(tile.getByTestId('agent-message')).toBeVisible()
+    expect(git(project, 'ls-files', '-u')).toBe(before)
+    expect(git(project, 'rev-parse', 'MERGE_HEAD')).toBe(git(project, 'rev-parse', 'unrelated'))
+  } finally {
+    await s.app.close()
+  }
+})
+
+test('squad safety: isolated Codex agents never share a folder while provisioning', async () => {
+  const s = await launch(repo(), 'echo "pwd=$(pwd)"; echo "args=$*"; exec cat')
+  try {
+    await start(s, { codex: 2 })
+    await expect(s.page.getByTestId('agent-branch')).toHaveCount(3)
+    const agents = await s.page.evaluate(async () => (await (window as any).api.state.load()).workspaces[0].agents)
+    expect(agents).toHaveLength(3)
+    expect(agents.every((a: any) => a.worktree && !a.sharedFolder)).toBe(true)
+    const tiles = s.page.getByTestId('agent-tile')
+    const folders = [await cwdOf(s.app, tiles.nth(1)), await cwdOf(s.app, tiles.nth(2))]
+    expect(folders[0]).not.toBe(folders[1])
+    for (const i of [1, 2]) {
+      const tile = tiles.nth(i)
+      await tile.click()
+      await s.page.keyboard.press('Control+d')
+      await tile.getByRole('button', { name: 'Restart' }).click()
+      await expect.poll(() => output(s.app, tile)).toContain('args=resume --last')
+      expect(await cwdOf(s.app, tile)).toBe(folders[i - 1])
+    }
+  } finally {
+    await s.app.close()
+  }
+})
+
+test('squad safety: an unsaved worktree tab guards agent removal, workspace removal and quit', async () => {
+  const project = repo()
+  const s = await launch(project)
+  try {
+    await start(s)
+    const tile = s.page.getByTestId('agent-tile')
+    const folder = await cwdOf(s.app, tile)
+    await tile.getByTestId('agent-menu').click()
+    await tile.getByTestId('agent-show-code').click()
+    await s.page.getByTestId('file-entry').filter({ hasText: 'README.md' }).click()
+    await s.page.locator('.cm-content').click()
+    await s.page.keyboard.type('Unsaved')
+    await expect(s.page.getByTestId('dirty-dot')).toBeVisible()
+    await s.page.getByRole('tab', { name: 'Agents' }).click()
+    s.answers.push(false, true, false)
+    await s.page.getByRole('button', { name: 'Remove Claude 1' }).click()
+    await expect.poll(() => s.dialogs[0]).toMatch(/unsaved/i)
+    await closeWorkspace(s.page, basename(project))
+    await expect.poll(() => s.dialogs[2]).toMatch(/unsaved/i)
+    expect(existsSync(folder)).toBe(true)
+    await s.app.evaluate(({ app }) => {
+      Object.assign(globalThis, { __squadstormQuitAnswer: 1 })
+      app.quit()
+      Object.assign(globalThis, { __squadstormQuitAnswer: 0 })
+    })
+    await s.page.getByRole('tab', { name: 'Code' }).click()
+    await expect(s.page.locator('.cm-content')).toContainText('Unsaved')
+  } finally {
+    await s.app.close()
+  }
+})
+
+test('squad safety: a cross-worktree reference identifies the source checkout', async () => {
+  // cat echoes the raw paste. Interactive sh inserts terminal-width hard wraps in long paths.
+  const s = await launch(repo(), 'echo "pwd=$(pwd)"; exec cat')
+  try {
+    await start(s, { codex: 1 })
+    const tiles = s.page.getByTestId('agent-tile')
+    const folder = await cwdOf(s.app, tiles.first())
+    await tiles.first().getByTestId('agent-menu').click()
+    await tiles.first().getByTestId('agent-show-code').click()
+    await s.page.getByTestId('file-entry').filter({ hasText: 'README.md' }).click()
+    await s.page.locator('.cm-content').click()
+    await s.page.keyboard.press('Meta+l')
+    await s.page.getByTestId('send-target').filter({ hasText: 'Codex 1' }).click()
+    await s.page.getByTestId('send-note').press('Enter')
+    await expect.poll(() => output(s.app, tiles.last())).toContain(join(folder, 'README.md'))
+  } finally {
+    await s.app.close()
+  }
+})
+
+test('squad workflow: test in a linked shell and review a snapshot across commits', async () => {
+  const project = repo()
+  const s = await launch(project)
+  try {
+    await start(s)
+    const tiles = s.page.getByTestId('agent-tile')
+    const tile = tiles.first()
+    const folder = await cwdOf(s.app, tile)
+    await tile.getByTestId('agent-menu').click()
+    await tile.getByTestId('agent-terminal-here').click()
+    await expect(tiles).toHaveCount(2)
+    expect(await cwdOf(s.app, tiles.last())).toBe(folder)
+    await run(s.page, tiles.last(), 'echo tested > check.txt')
+    await expect.poll(() => existsSync(join(folder, 'check.txt'))).toBe(true)
+    expect(existsSync(join(project, 'check.txt'))).toBe(false)
+    git(folder, 'add', 'check.txt')
+    git(folder, 'commit', '-qm', 'First')
+    writeFileSync(join(folder, 'README.md'), 'Updated documentation\n')
+    git(folder, 'commit', '-qam', 'Second')
+    writeFileSync(join(folder, 'README.md'), 'draft only\n')
+    writeFileSync(join(project, 'base.txt'), 'base only\n')
+    git(project, 'add', 'base.txt')
+    git(project, 'commit', '-qm', 'Unrelated base change')
+
+    await tile.getByTestId('agent-menu').click()
+    await tile.getByTestId('agent-review').click()
+    const review = s.page.getByTestId('branch-review')
+    await expect(review).toContainText('2 commits · 2 files')
+    await expect(review).not.toContainText('base.txt')
+    await expect(review.locator('.cm-content').first()).toContainText('Updated documentation')
+    await expect(review).not.toContainText('draft only')
+    await s.page.screenshot({ path: 'test-results/branch-review.png' })
+    writeFileSync(join(folder, 'check.txt'), 'changed later\n')
+    git(folder, 'commit', '-qam', 'Third')
+    await review.getByRole('button', { name: /check.txt/ }).click()
+    await expect(review).toContainText('tested')
+    await review.getByRole('button', { name: 'Refresh' }).click()
+    await expect(review).toContainText('3 commits · 2 files')
+    await review.getByRole('button', { name: /check.txt/ }).click()
+    await expect(review).toContainText('changed later')
+    await review.getByText('← Back to agents').click()
+    s.answers.push(false)
+    await s.page.getByRole('button', { name: 'Remove Claude 1' }).click()
+    await expect.poll(() => s.dialogs[0]).toContain('Terminal 1')
+    await expect(tiles).toHaveCount(2)
+    await s.page.getByRole('button', { name: 'Remove Claude 1' }).click()
+    await expect(tiles).toHaveCount(0)
+    expect(existsSync(folder)).toBe(false)
+  } finally {
+    await s.app.close()
+  }
+})
+
+test('squad workflow: assign, hand off and paste only into the selected coding agent', async () => {
+  const s = await launch(repo(), 'echo "pwd=$(pwd)"; exec cat')
+  try {
+    await start(s, { codex: 1 })
+    const page = s.page
+    const tiles = page.getByTestId('agent-tile')
+    await expect(tiles).toHaveCount(2)
+    const branch = await tiles.first().getByTestId('agent-branch').innerText()
+    await page.getByRole('button', { name: '+ Terminal' }).click()
+    await page.getByRole('tab', { name: 'Tasks' }).click()
+    await page.getByLabel('Project brief').fill('Build a booking calendar. Run pnpm test before handoff.')
+    await page.getByText('Create first task').click()
+    await page.getByLabel('Task title').fill('Prevent overlapping reservations')
+    await page.getByLabel('Instructions and handoff').fill('Check concurrent requests.\nCover the boundary case.')
+    const owner = page.getByRole('combobox', { name: 'Owner' })
+    await expect(owner.locator('option')).toHaveCount(3)
+    await owner.selectOption({ index: 1 })
+    await page.getByText(/branch to handoff/).click()
+    await owner.selectOption({ index: 2 })
+    await page.getByRole('combobox', { name: 'Status' }).selectOption('Review')
+    await page.screenshot({ path: 'test-results/tasks.png' })
+    await page.getByRole('button', { name: 'Paste into Codex 1' }).click()
+    await expect(tiles.nth(1)).toHaveAttribute('data-focused', 'true')
+    await expect.poll(() => output(s.app, tiles.nth(1))).toContain(branch)
+    const text = await output(s.app, tiles.nth(1))
+    expect(text).toContain('Build a booking calendar')
+    expect(text).toContain('Check concurrent requests. · Cover the boundary case.')
+    expect(text.match(/Prevent overlapping/g)).toHaveLength(1)
+    expect(await output(s.app, tiles.first())).not.toContain('Prevent overlapping')
+    expect(await output(s.app, tiles.last())).not.toContain('Prevent overlapping')
+    await tiles.nth(1).getByRole('button', { name: 'Prevent overlapping reservations' }).click()
+    await expect(page.getByLabel('Task title')).toHaveValue('Prevent overlapping reservations')
+    await page.getByRole('tab', { name: 'Agents' }).click()
+    await page.getByRole('button', { name: 'Remove Codex 1' }).click()
+    await expect(tiles).toHaveCount(2)
+    await page.getByRole('tab', { name: 'Tasks' }).click()
+    await expect(owner).toHaveValue('')
+    await expect(page.getByLabel('Task title')).toHaveValue('Prevent overlapping reservations')
+    await page.getByRole('combobox', { name: 'Status' }).selectOption('Done')
+    await expect(page.getByText('1 of 1 done')).toBeVisible()
+    await page.getByText('Delete task').click()
+    await expect(page.getByText('Create first task')).toBeVisible()
+  } finally {
+    await s.app.close()
+  }
+})
+
+test('squad safety: unfinished agent merge with a clean index blocks integration and publication', async () => {
+  const project = repo()
+  const s = await launch(project)
+  try {
+    await start(s)
+    const tile = s.page.getByTestId('agent-tile')
+    const folder = await cwdOf(s.app, tile)
+    git(folder, 'commit', '--allow-empty', '-qm', 'Agent')
+    git(project, 'commit', '--allow-empty', '-qm', 'Base')
+    const before = git(project, 'rev-parse', 'HEAD')
+    git(folder, 'merge', '--no-ff', '--no-commit', '-s', 'ours', 'main')
+    expect(git(folder, 'status', '--porcelain')).toBe('')
+    await tile.getByTestId('agent-menu').click()
+    await tile.getByTestId('agent-merge').click()
+    await expect(tile.getByTestId('agent-message')).toContainText('Finish the existing merge')
+    expect(git(project, 'rev-parse', 'HEAD')).toBe(before)
+    expect(git(folder, 'rev-parse', 'MERGE_HEAD')).toBe(before)
+    await tile.getByTestId('agent-menu').click()
+    await tile.getByTestId('agent-pr').click()
+    await expect(tile.getByTestId('agent-message')).toContainText('Finish the existing merge')
+  } finally {
+    await s.app.close()
+  }
+})
+
+test('squad safety: declined cleanup of a locked worktree leaves restartable tiles', async () => {
+  const project = repo()
+  const s = await launch(project)
+  try {
+    await start(s)
+    const tiles = s.page.getByTestId('agent-tile')
+    const folder = await cwdOf(s.app, tiles.first())
+    git(project, 'worktree', 'lock', folder)
+    await tiles.first().getByTestId('agent-menu').click()
+    await tiles.first().getByTestId('agent-terminal-here').click()
+    await expect(tiles).toHaveCount(2)
+    expect(await cwdOf(s.app, tiles.last())).toBe(folder)
+    s.answers.push(true, false)
+    await s.page.getByRole('button', { name: 'Remove Claude 1' }).click()
+    await expect.poll(() => s.dialogs[1]).toContain('Could not remove')
+    await expect(s.page.getByRole('button', { name: 'Restart' })).toHaveCount(2)
+    await tiles.last().getByRole('button', { name: 'Restart' }).click()
+    expect(await cwdOf(s.app, tiles.last())).toBe(folder)
+  } finally {
+    await s.app.close()
+  }
 })

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import type { Commit, FileChange } from '@shared/git'
 import { ChangesPanel, useGitStatus } from './ChangesPanel'
@@ -11,15 +11,19 @@ import { HistoryPanel } from './HistoryPanel'
 import { QuickOpen } from './QuickOpen'
 import { ReviewView } from './ReviewView'
 import { SendToAgent } from './SendToAgent'
-import { useWorkspaces } from '../stores/workspaces'
+import { reportDirty, useWorkspaces } from '../stores/workspaces'
 import { SearchPanel } from './SearchPanel'
 
 const basename = (path: string) => path.split('/').pop() ?? path
 
-export function CodeView({ root, hidden }: { root: string; hidden: boolean }) {
+export function CodeView({ workspaceId, root, hidden }: { workspaceId: string; root: string; hidden: boolean }) {
   const [tabs, setTabs] = useState<string[]>([])
   const [active, setActive] = useState<string | null>(null)
   const [dirty, setDirty] = useState<ReadonlySet<string>>(new Set())
+  useLayoutEffect(() => {
+    reportDirty(workspaceId, root, dirty.size)
+    return () => reportDirty(workspaceId, root, 0)
+  }, [workspaceId, root, dirty.size])
   // Files that changed on disk while they had unsaved edits.
   const [conflicts, setConflicts] = useState<ReadonlySet<string>>(new Set())
   // Markdown files showing their preview instead of their source.
@@ -98,12 +102,12 @@ export function CodeView({ root, hidden }: { root: string; hidden: boolean }) {
 
   // A path clicked in an agent's output opens here, at its line.
   useEffect(() => {
-    if (!openRequest) return
+    if (hidden || !openRequest) return
     useWorkspaces.getState().requestOpen(null)
     const { path, line, column } = openRequest
     open(path, line ? { line, column: Math.max(0, (column ?? 1) - 1), length: 0, before: '', match: '', after: '' } : undefined)
     // Only the request matters: open() is recreated on every render.
-  }, [openRequest])
+  }, [hidden, openRequest])
 
   const close = (path: string) => {
     if (dirty.has(path) && !confirm(`Discard unsaved changes to ${basename(path)}?`)) return

@@ -1,3 +1,4 @@
+import { bracketedPaste } from '@shared/links'
 import * as pty from 'node-pty'
 import { launchArgs, PROVIDERS, PROVIDER_IDS, type LaunchMode, type Provider } from '@shared/providers'
 import type { ProviderAvailability, SpawnRequest, SpawnResult } from '@shared/api'
@@ -113,6 +114,20 @@ export class PtyManager {
     return { backlog: '' }
   }
 
+  /** Only submit to the exact process that received the paste, even if the tile restarts. */
+  paste(id: string, text: string, submit: boolean): boolean {
+    const session = this.sessions.get(id)
+    if (!session?.alive) return false
+    session.proc.write(bracketedPaste(text))
+    if (submit) {
+      // Some CLIs fold an immediate Enter into the paste.
+      setTimeout(() => {
+        if (session.alive && this.sessions.get(id) === session) session.proc.write('\r')
+      }, 80)
+    }
+    return true
+  }
+
   write(id: string, data: string): void {
     const s = this.sessions.get(id)
     if (s?.alive) s.proc.write(data)
@@ -127,7 +142,11 @@ export class PtyManager {
     const s = this.sessions.get(id)
     if (!s) return
     this.sessions.delete(id)
-    if (s.alive) s.proc.kill()
+    if (s.alive) {
+      s.proc.kill()
+      // Cleanup can still fail (e.g. a locked worktree). A retained tile must offer Restart.
+      this.send('pty:exit', id, 0)
+    }
   }
 
   /** Output buffered per live session; only used by e2e tests. */

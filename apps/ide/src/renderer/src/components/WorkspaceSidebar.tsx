@@ -4,7 +4,7 @@ import { useAttention } from '../stores/attention'
 import { useWorkspaces } from '../stores/workspaces'
 
 export function WorkspaceSidebar() {
-  const { workspaces, activeWorkspaceId, setActive, removeWorkspace, openSetup } = useWorkspaces()
+  const { workspaces, activeWorkspaceId, saveError, setActive, removeWorkspace, openSetup } = useWorkspaces()
   const attention = useAttention((s) => s.agents)
 
   return (
@@ -24,6 +24,7 @@ export function WorkspaceSidebar() {
           +
         </button>
       </div>
+      {saveError && <p role="alert" className="px-3 py-2 text-xs text-danger select-text">Workspace changes could not be saved. {saveError}</p>}
       <nav className="flex-1 overflow-y-auto px-2">
         {workspaces.map((w) => {
           const counts = attentionCounts(w.agents.map((a) => a.id), attention)

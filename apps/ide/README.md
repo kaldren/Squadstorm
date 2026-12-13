@@ -38,8 +38,25 @@ Start any mix of **Claude**, **Codex** and plain **Terminal** tiles. The grid la
 
 <img src="docs/screenshots/focus.png" alt="One agent maximized to full screen" />
 
+### Tasks and handoffs
+
+Use **Tasks** to keep a project brief and split the work into assignments. Each task has a title, instructions, an owner and a status. One way to work with a squad is to
+
+1. Put shared constraints and verification commands in the brief. Create one task for each independent piece.
+2. Choose a Claude or Codex tile and click **Paste into …**. Check the prompt and press Enter in the tile. Repeat for the other agents so they work in parallel.
+3. Click an open task in a tile header to return to its notes. Set the status yourself, including **Blocked** or **Review**. A quiet terminal alone never marks a task complete.
+4. For a second opinion, add the current owner's branch to the handoff, write what needs checking, switch owners and paste again. Reassigning a task leaves both checkouts where they are.
+5. Check the branch in its own terminal, review the combined diff and mark the task **Done** when satisfied.
+
+The brief and tasks live in local workspace state in plain text. Keep secrets out of them. They survive quitting and restarting. Removing an owner leaves its tasks unassigned. Closing the workspace in the sidebar removes its task list after confirmation.
+
 ### 🌳 A worktree per agent
 Turn on **Own worktree** (or tick it in setup) and every new agent works in its own git worktree, on its own `squadstorm/…` branch, in a folder outside your repo. Clicking **+ Claude** or **+ Codex** then asks for an optional branch name: type `Login fix` to get `squadstorm/login-fix`, or press Enter for an automatic one. A name that's already taken is refused. Agents on separate tasks can't overwrite each other's files or break each other's builds. Each tile shows its branch; its **⋯** menu merges the agent's commits into your branch, opens a PR for them, or shows its code in the Code view. Removing the agent removes its worktree, asking first if that would discard uncommitted work, and keeps any branch that still has unmerged commits.
+
+Two more actions in the **⋯** menu help verify an agent's work.
+
+- **Open terminal here** starts a shell in that agent's checkout for installs, tests and dev servers. The toolbar's **+ Terminal** still starts in the workspace. Closing the linked terminal leaves the agent running. Removing its owner also stops linked terminals after confirmation.
+- **Review branch** shows the net committed changes since the branch split from its local base. Select a file to see its diff. The review stays on the same commits until you refresh or reopen it. Use **Show code → Changes** for uncommitted edits. Merge and PR actions use the current branch, so refresh before integrating if the agent has kept working.
 
 ### 🗂️ Workspaces that come back
 Each project is a workspace in the sidebar, with its own squad. Quit and reopen the app: your workspaces, agents and grid order are all restored, and each agent picks up its own conversation. Claude agents always do. A Codex agent does when it has never shared its folder with another Codex agent (give each its own worktree), and otherwise starts fresh; since Codex resumes the newest session in the folder, a `codex` you ran there yourself in the meantime would be the one it picks up. Quitting while an agent is still working asks first.
@@ -59,7 +76,7 @@ Press **⌘E** to switch between your agents and a full editor:
 <img src="docs/screenshots/code.png" alt="The code view with the file tree and editor" />
 
 ### 🔗 Code ⇄ agents
-Select some lines and press **⌘L** (or use **→** on a file in the tree or in Changes) to drop a reference like `src/a.ts:2-3` into an agent's prompt, with an optional note. It's pasted, not submitted, unless you send with **⌘↵**. The other way round, **⌘-click** a file path in an agent's output to open it at that line, or a URL to open it in your browser. Drag files or screenshots from Finder onto a tile to paste their paths.
+Select some lines and press **⌘L** (or use **→** on a file in the tree or in Changes) to drop a reference like `src/a.ts:2-3` into an agent's prompt, with an optional note. It's pasted, not submitted, unless you send with **⌘↵**. References sent to another checkout include the source folder. The other way round, **⌘-click** a file path in an agent's output to open it at that line, or a URL to open it in your browser. Drag files or screenshots from Finder onto a tile to paste their paths.
 
 ### 🔎 Quick Open and project search
 **⌘P** fuzzy-finds any file. **⇧⌘F** searches the whole project, with match-case, whole-word, regex and include/exclude filters.
