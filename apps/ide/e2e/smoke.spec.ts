@@ -13,9 +13,12 @@ function launch(): Promise<ElectronApplication> {
       ...process.env,
       SQUADSTORM_E2E: '1',
       SQUADSTORM_USER_DATA: userData,
+      // As if the app was started from a shell that turns color off: tiles must get color anyway.
+      NO_COLOR: '1',
+      FORCE_COLOR: '0',
       // Stand-in for claude/codex: prints its cwd and how it was asked to render, then echoes input.
       SQUADSTORM_AGENT_CMD:
-        'echo "fake agent in $(pwd)"; echo "args=[$*] no-alt-screen-env=[$CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN]"; exec cat'
+        'echo "fake agent in $(pwd)"; echo "color-env=[${NO_COLOR-unset}|${FORCE_COLOR-unset}]"; echo "args=[$*] no-alt-screen-env=[$CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN]"; exec cat'
     }
   })
 }
@@ -47,6 +50,9 @@ test('setup → agent grid → add/remove → restored on relaunch', async () =>
 
   // Every agent runs in the project folder.
   await expect.poll(() => output(app, tiles.first())).toContain(`fake agent in ${project}`)
+
+  // Color is never turned off for a tile, even when the app's own environment turns it off.
+  await expect.poll(() => output(app, tiles.first())).toContain('color-env=[unset|unset]')
 
   // Agents run inline, off the alternate screen, so their output stays in the terminal's scrollback.
   // A new Claude starts on a session named after its agent id, so it can resume exactly that one.

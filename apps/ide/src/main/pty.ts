@@ -2,6 +2,7 @@ import { bracketedPaste } from '@shared/links'
 import * as pty from 'node-pty'
 import { launchArgs, PROVIDERS, PROVIDER_IDS, type LaunchMode, type Provider } from '@shared/providers'
 import type { ProviderAvailability, SpawnRequest, SpawnResult } from '@shared/api'
+import { agentEnv } from '@shared/terminal-env'
 import { resolveCommand, shellPath } from './shell-env'
 
 const BACKLOG_LIMIT = 256 * 1024
@@ -77,7 +78,7 @@ export class PtyManager {
         cols: req.cols,
         rows: req.rows,
         cwd: req.cwd,
-        env: { ...process.env, ...provider.env, PATH: path, TERM: 'xterm-256color', COLORTERM: 'truecolor' }
+        env: agentEnv(process.env, provider.env, path)
       })
     } catch (err) {
       return { backlog: '', error: `Failed to start ${provider.label}: ${(err as Error).message}` }
