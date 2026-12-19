@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import type { Commit, FileChange } from '@shared/git'
 import { ChangesPanel, useGitStatus } from './ChangesPanel'
 import type { TextMatch } from '@shared/search'
 import { isMarkdown } from '@shared/markdown'
-import { CodeEditor, type Reveal } from './CodeEditor'
+import type { Reveal, Spot } from './CodeEditor'
 import { DiffView } from './DiffView'
 import { FileTree } from './FileTree'
 import { HistoryPanel } from './HistoryPanel'
@@ -13,6 +13,15 @@ import { ReviewView } from './ReviewView'
 import { SendToAgent } from './SendToAgent'
 import { reportDirty, useWorkspaces } from '../stores/workspaces'
 import { SearchPanel } from './SearchPanel'
+
+// In a chunk of its own, loaded once the app is up (see main.tsx), so the app doesn't start slower for it.
+const CodeEditor = lazy(() => import('./CodeEditor').then((m) => ({ default: m.CodeEditor })))
+
+/** Somewhere to come back to; a markdown file may have been showing its preview. */
+type Place = Spot & { preview?: boolean }
+
+/** How many places ⌃- can go back through. */
+const MAX_HISTORY = 100
 
 const basename = (path: string) => path.split('/').pop() ?? path
 
@@ -72,6 +81,14 @@ export function CodeView({ workspaceId, root, hidden }: { workspaceId: string; r
     if (hidden) return
     const mac = navigator.platform.startsWith('Mac')
     const onKeyDown = (e: KeyboardEvent) => {
+      // Where you were before following a definition, and forward again: ⌃- and ⌃⇧-, or Alt+arrows.
+      const back = mac ? e.code === 'Minus' && !e.shiftKey : e.key === 'ArrowLeft'
+      const forward = mac ? e.code === 'Minus' && e.shiftKey : e.key === 'ArrowRight'
+      if ((back || forward) && !e.metaKey && (mac ? e.ctrlKey && !e.altKey : e.altKey && !e.ctrlKey)) {
+        e.preventDefault()
+        e.stopPropagation()
+        return navigateRef.current(back ? 'back' : 'forward')
+      }
       const combo = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
       if (!combo || e.altKey) return
       const key = e.key.toLowerCase()
@@ -88,7 +105,50 @@ export function CodeView({ workspaceId, root, hidden }: { workspaceId: string; r
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [hidden])
 
+  // Places left behind by opening a file or following a definition, as in a browser.
+  const places = useRef<{ back: Place[]; forward: Place[] }>({ back: [], forward: [] })
+  /** Where the cursor last was in each file. */
+  const cursors = useRef(new Map<string, Spot>())
+  const here = (): Place | null =>
+    active === null ? null : { ...(cursors.current.get(active) ?? { path: active, line: 1, column: 1 }), preview: previews.has(active) }
+
+  const leave = () => {
+    const from = here()
+    if (from) places.current = { back: [...places.current.back, from].slice(-MAX_HISTORY), forward: [] }
+  }
+
+  const goTo = ({ path, line, column, preview }: Place) => {
+    setDiff(null)
+    setReviewing(false)
+    setPreviews((p) => toggleIn(p, path, !!preview))
+    setSearchSelected(null)
+    if (!preview) setReveal({ path, line, column: column - 1, length: 0 })
+    setTabs((t) => (t.includes(path) ? t : [...t, path]))
+    setActive(path)
+  }
+
+  const jump = (to: Spot) => {
+    leave()
+    goTo(to)
+  }
+
+  const navigate = (direction: 'back' | 'forward') => {
+    const { back, forward } = places.current
+    const to = (direction === 'back' ? back : forward).at(-1)
+    if (!to) return
+    const from = here()
+    places.current =
+      direction === 'back'
+        ? { back: back.slice(0, -1), forward: from ? [...forward, from] : forward }
+        : { back: from ? [...back, from] : back, forward: forward.slice(0, -1) }
+    goTo(to)
+  }
+  // Read by the key handler, which is registered once per visibility change.
+  const navigateRef = useRef(navigate)
+  navigateRef.current = navigate
+
   const open = (path: string, at?: TextMatch, opts?: { preview?: boolean }) => {
+    if (path !== active || at) leave()
     setDiff(null)
     setReviewing(false)
     // A match points at a line in the source; a link from a preview opens the next file in preview.
@@ -116,6 +176,7 @@ export function CodeView({ workspaceId, root, hidden }: { workspaceId: string; r
     setTabs(rest)
     markDirty(path, false)
     markConflict(path, false)
+    cursors.current.delete(path)
     setPreviews((p) => toggleIn(p, path, false))
     if (active === path) setActive(rest[Math.min(index, rest.length - 1)] ?? null)
   }
@@ -244,6 +305,7 @@ export function CodeView({ workspaceId, root, hidden }: { workspaceId: string; r
                         path === active && !diff && !reviewing ? 'bg-bg text-fg' : 'text-muted hover:text-fg'
                       }`}
                       onClick={() => {
+                        if (path !== active) leave()
                         setDiff(null)
                         setReviewing(false)
                         setActive(path)
@@ -309,17 +371,21 @@ export function CodeView({ workspaceId, root, hidden }: { workspaceId: string; r
               />
             )}
             <div className={diff || reviewing ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
-              <CodeEditor
-                root={root}
-                tabs={tabs}
-                active={active}
-                reveal={reveal}
-                onDirty={markDirty}
-                onConflict={markConflict}
-                onSend={send}
-                preview={previewing}
-                onOpenFile={(path, opts) => open(path, undefined, opts)}
-              />
+              <Suspense fallback={null}>
+                <CodeEditor
+                  root={root}
+                  tabs={tabs}
+                  active={active}
+                  reveal={reveal}
+                  onDirty={markDirty}
+                  onConflict={markConflict}
+                  onSend={send}
+                  preview={previewing}
+                  onOpenFile={(path, opts) => open(path, undefined, opts)}
+                  onJump={jump}
+                  onCursor={(spot) => cursors.current.set(spot.path, spot)}
+                />
+              </Suspense>
             </div>
           </div>
         </Panel>

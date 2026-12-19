@@ -23,7 +23,7 @@ Coding agents are fast, but you can only run one per terminal tab, and the tabs 
 - **Parallel by default.** Run three Claudes on three tickets while Codex writes tests and a plain shell sits alongside.
 - **See who's working.** Each tile shows whether its agent is `working`, `online` or `idle`, based on its terminal traffic. When an agent finishes or waits for you, its tile and workspace say so, the dock shows how many are waiting, and a macOS notification takes you straight to it while you're in another app.
 - **Review in place.** A built-in code view, diff viewer and git panel let you check and ship what the agents wrote without leaving the window.
-- **Light and native.** It's Electron with real PTYs, xterm.js with WebGL rendering, and CodeMirror 6. There are no extensions to install and nothing to configure.
+- **Light and native.** It's Electron with real PTYs, xterm.js with WebGL rendering, and Monaco, the editor inside VS Code. There are no extensions to install and nothing to configure.
 
 ## Features
 
@@ -70,8 +70,19 @@ Choose your agents, then pick a local folder or **clone any of your GitHub repos
 Press **⌘E** to switch between your agents and a full editor:
 
 - a file tree that updates live as agents create and edit files,
-- syntax highlighting for dozens of languages, multiple tabs, and **⌘S** to save,
+- VS Code's own editor, with its colours for dozens of languages, multiple cursors, minimap, find and replace, and the command palette (**⇧⌘P**),
+- multiple tabs, and **⌘S** to save,
 - open files reload automatically when an agent changes them.
+
+TypeScript and JavaScript files are understood, with nothing to set up:
+
+- **point** at a name to see its type and documentation, or at a keyword to see what it does,
+- **⌘-click** (or **F12**) to go to a definition, in your code or in a library, and **⌃-** to come back,
+- **⇧F12** lists every use across the project, and **F2** renames them all, in files that aren't open too,
+- completion suggests what fits and adds missing imports; parameter hints show while you type a call,
+- **⇧⌥F** formats the document.
+
+The types of packages are known once they are installed in the folder (an agent's own worktree starts without them).
 
 <img src="docs/screenshots/code.png" alt="The code view with the file tree and editor" />
 
@@ -135,9 +146,15 @@ pnpm dist          # from apps/ide: builds Squadstorm.app into apps/ide/dist/
 | **⌘P** | Quick Open a file |
 | **⇧⌘F** | Search the project |
 | **⌘S** | Save the current file |
+| **⌘-click** or **F12** (in code) | Go to the definition |
+| **⌃-** / **⌃⇧-** | Go back / forward |
+| **⇧F12** | Find all references |
+| **F2** | Rename a symbol everywhere |
+| **⇧⌥F** | Format the document |
+| **⇧⌘P** (in the editor) | Command palette |
 | **⇧⌘V** | Preview a markdown file |
 | **⌘L** | Send the selection (or file) to an agent |
-| **⌘-click** | Open a path or URL printed by an agent |
+| **⌘-click** (in a tile) | Open a path or URL printed by an agent |
 | **⌘↵** | Commit (in the Changes panel) |
 
 ## Under the hood
@@ -146,13 +163,15 @@ pnpm dist          # from apps/ide: builds Squadstorm.app into apps/ide/dist/
 | --- | --- |
 | Shell | Electron + electron-vite |
 | Terminals | node-pty, xterm.js (WebGL renderer) |
-| Editor and diffs | CodeMirror 6 + `@codemirror/merge` |
+| Editor | Monaco, coloured by Shiki |
+| Language features | TypeScript 7's native language server |
+| Diffs | CodeMirror 6 + `@codemirror/merge` |
 | UI | React 19, Tailwind CSS 4, Zustand |
 | Tests | Vitest (unit), Playwright driving the real Electron app (e2e) |
 
 ```
 apps/ide/src/
-├── main/       # Electron main process: PTYs, git, GitHub, file watching, search
+├── main/       # Electron main process: PTYs, git, GitHub, file watching, search, language servers
 ├── preload/    # The typed bridge between main and renderer
 ├── renderer/   # React UI: grid, code view, panels, Deep Work
 └── shared/     # Pure logic shared by both sides (layout, activity, providers…)

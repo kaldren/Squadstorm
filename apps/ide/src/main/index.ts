@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { AttentionNotice, SpawnRequest } from '@shared/api'
 import type { ChangeKind, FileChange } from '@shared/git'
 import type { AgentWorktree } from '@shared/types'
+import { LSP_NOTIFICATIONS, LSP_REQUESTS, type LspNotification, type LspRequest } from '@shared/lsp'
 import type { SearchQuery } from '@shared/search'
 import type { AppState } from '@shared/types'
 import { FileWatchers, listDir, readImage, readText, writeText, writeTextIfUnchanged } from './files'
@@ -11,6 +12,7 @@ import { cloneRepo, githubStatus, listRepos } from './github'
 import { PtyManager } from './pty'
 import { allFiles, searchWorkspace } from './search'
 import { addWorktree, checkName, inspectWorktree, mergeWorktree, openWorktreePr, removeWorktree, reviewWorktree } from './worktrees'
+import { LanguageServers } from './lsp'
 import { migrateFromOldNames } from './migrate'
 import { loadState, pendingSave, saveState } from './store'
 
@@ -34,9 +36,17 @@ const ptys = new PtyManager((channel, id, payload) => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, id, payload)
 })
 
-const fileWatchers = new FileWatchers((root, paths) => {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('files:changed', root, paths)
+const languageServers = new LanguageServers((root) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('lang:restarted', root)
 })
+
+const fileWatchers = new FileWatchers(
+  (root, paths) => {
+    languageServers.filesChanged(root, paths)
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('files:changed', root, paths)
+  },
+  (root) => languageServers.restart(root)
+)
 
 const searchIds = new Map<string, number>()
 
@@ -158,6 +168,7 @@ function createWindow(): void {
     setBadge(0)
     workingCount = 0
     unsavedCount = 0
+    languageServers.stopAll()
   })
 
   // Links printed by agents (auth URLs, docs) open in the real browser, never inside the app.
@@ -234,6 +245,15 @@ function registerIpc(): void {
   )
   ipcMain.on('files:watch', (_e, root: string) => fileWatchers.watch(root))
   ipcMain.on('files:unwatch', (_e, root: string) => fileWatchers.unwatch(root))
+
+  ipcMain.handle('lang:request', (_e, root: string, method: LspRequest, params: unknown) => {
+    if (!LSP_REQUESTS.includes(method)) throw new Error(`Unknown request: ${method}`)
+    return languageServers.request(root, method, params)
+  })
+  ipcMain.on('lang:notify', (_e, root: string, method: LspNotification, params: unknown) => {
+    if (LSP_NOTIFICATIONS.includes(method)) languageServers.notify(root, method, params)
+  })
+  ipcMain.handle('lang:read', (_e, path: string) => languageServers.read(path))
 
   ipcMain.handle('git:status', (_e, root: string) => gitStatus(root))
   ipcMain.handle('git:log', (_e, root: string) => gitLog(root))
@@ -314,10 +334,12 @@ app.on('before-quit', (e) => {
   }
   ptys.killAll()
   fileWatchers.closeAll()
+  languageServers.stopAll()
 })
 
 app.on('window-all-closed', () => {
   // Agents belong to the window; don't leave them running headless.
   ptys.killAll()
+  languageServers.stopAll()
   if (process.platform !== 'darwin') app.quit()
 })

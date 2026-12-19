@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import { editorText } from './editor'
 
 // Stand-in for the agent CLIs: says where it runs and on which branch, then runs whatever the test
 // types, so the test can make an agent write and commit files in its own folder.
@@ -522,7 +523,7 @@ test('squad safety: an unsaved worktree tab guards agent removal, workspace remo
     await tile.getByTestId('agent-menu').click()
     await tile.getByTestId('agent-show-code').click()
     await s.page.getByTestId('file-entry').filter({ hasText: 'README.md' }).click()
-    await s.page.locator('.cm-content').click()
+    await editorText(s.page).click()
     await s.page.keyboard.type('Unsaved')
     await expect(s.page.getByTestId('dirty-dot')).toBeVisible()
     await s.page.getByRole('tab', { name: 'Agents' }).click()
@@ -538,7 +539,7 @@ test('squad safety: an unsaved worktree tab guards agent removal, workspace remo
       Object.assign(globalThis, { __squadstormQuitAnswer: 0 })
     })
     await s.page.getByRole('tab', { name: 'Code' }).click()
-    await expect(s.page.locator('.cm-content')).toContainText('Unsaved')
+    await expect(editorText(s.page)).toContainText('Unsaved')
   } finally {
     await s.app.close()
   }
@@ -554,7 +555,7 @@ test('squad safety: a cross-worktree reference identifies the source checkout', 
     await tiles.first().getByTestId('agent-menu').click()
     await tiles.first().getByTestId('agent-show-code').click()
     await s.page.getByTestId('file-entry').filter({ hasText: 'README.md' }).click()
-    await s.page.locator('.cm-content').click()
+    await editorText(s.page).click()
     await s.page.keyboard.press('Meta+l')
     await s.page.getByTestId('send-target').filter({ hasText: 'Codex 1' }).click()
     await s.page.getByTestId('send-note').press('Enter')
