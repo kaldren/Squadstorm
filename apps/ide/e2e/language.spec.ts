@@ -218,6 +218,27 @@ test('a rename keeps a byte order mark and everything after it intact', async ()
   await app.close()
 })
 
+test('a rename right after leaving a blank indented line reaches every file', async () => {
+  const { app, page, disk } = await launch({
+    'src/block.ts': "import { greet } from './greet'\n\nexport function run() {\n  const a = 1\n  return greet('x') + a\n}\n"
+  })
+  await openFile(page, 'src/block.ts')
+  await clickWord(page, 'const a')
+  await page.keyboard.press('End')
+  // The editor removes this line's indentation along with the next edit, whatever that is.
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Meta+s')
+  await expect(page.getByTestId('dirty-dot')).toHaveCount(0)
+  await clickWord(page, 'greet(')
+  await page.keyboard.press('F2')
+  await page.locator('.rename-box input').fill('welcome')
+  await page.keyboard.press('Enter')
+  await expect(editorText(page)).toContainText('return welcome(')
+  await expect.poll(() => disk('src/other.ts')).toContain("welcome('other')")
+  await expect.poll(() => disk('src/block.ts')).toContain('return welcome(')
+  await app.close()
+})
+
 test('a rename interrupted halfway changes every file or none', async () => {
   const { app, page, disk } = await launch()
   await openFile(page, 'src/main.ts')

@@ -296,6 +296,9 @@ languages.registerSignatureHelpProvider(LANGUAGES, {
   }
 })
 
+/** Waits for the editor to apply the last rename asked for. */
+let pendingRename: monaco.IDisposable | null = null
+
 languages.registerRenameProvider(LANGUAGES, {
   async resolveRenameLocation(model, position) {
     const place = await ask<{ range: LspRange; placeholder?: string }>(model, 'textDocument/prepareRename', at(position))
@@ -314,8 +317,8 @@ languages.registerRenameProvider(LANGUAGES, {
       ...Object.entries(result?.changes ?? {}).map(([uri, edits]) => ({ path: uriPath(uri), edits })),
       ...(result?.documentChanges ?? []).map((c) => ({ path: uriPath(c.textDocument.uri), edits: c.edits }))
     ].filter((c): c is { path: string; edits: LspTextEdit[] } => c.path !== null)
-    const here = edits(changes.find((c) => c.path === entry?.path)?.edits)
-    const target = here.find((e) => monaco.Range.containsPosition(e.range, position))
+    const ownEdits = changes.find((c) => c.path === entry?.path)?.edits ?? []
+    const target = edits(ownEdits).find((e) => monaco.Range.containsPosition(e.range, position))
     if (!entry || !target) return none("This can't be renamed.")
     const oldName = model.getValueInRange(target.range)
     const open = changes.filter((c) => openModel(c.path))
@@ -333,16 +336,19 @@ languages.registerRenameProvider(LANGUAGES, {
     // written, because Monaco drops a rename when the cursor moves or the text changes before it is ready.
     // Open files without other unsaved edits are saved too, so the disk isn't left half renamed.
     const clean = open.flatMap((c) => openOwners(c.path).find((o) => !o.isDirty()) ?? [])
-    const applied = model.onDidChangeContent(({ changes }) => {
+    // Monaco may remove a blank line's indentation in the same step, so spaces at line ends don't count.
+    const trimmed = (text: string) => text.replace(/[ \t]+$/gm, '')
+    const expected = trimmed(applyTextEdits(model.getValue(), ownEdits))
+    pendingRename?.dispose()
+    const applied = model.onDidChangeContent(() => {
       applied.dispose()
-      const renamed = (c: monaco.editor.IModelContentChange) =>
-        here.some((e) => e.text === c.text && monaco.Range.equalsRange(e.range, c.range))
-      if (changes.length !== here.length || !changes.every(renamed)) return
+      if (trimmed(model.getValue()) !== expected) return
       setTimeout(() => {
         for (const owner of clean) owner.save()
         void writeRenamed(entry.root, files)
       })
     })
+    pendingRename = applied
     setTimeout(() => applied.dispose(), 5000)
     return {
       edits: open.flatMap((c) =>

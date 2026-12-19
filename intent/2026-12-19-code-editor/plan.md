@@ -71,6 +71,8 @@ A separate reviewer read the diff. Its Important findings, all fixed with a test
   just changed. Every place must now hold the old name, or nothing is renamed.
 - A rename Monaco dropped halfway had already written the closed files. They are now written only once the
   editor has made its own changes.
+- The first fix for that missed a rename made right after leaving a blank indented line: the editor changed and
+  the closed files didn't. Found on the second reading, reproduced as a test, then fixed.
 - A library file open in two checkouts could not be followed further from the second one.
 - The automatic type download (see Deviations).
 
@@ -84,6 +86,10 @@ Same script and Mac as the numbers in intent.md; times in ms.
 | Main thread busy per key in that file, median | 7.3 | 7.2 |
 | Scrolling that file, median frame | 8.3 | 8.3 |
 | App start to the setup screen | 1,116 | 1,080 |
+
+R12: checked by eye in screenshots of the editor and of a diff of the same kind of code.
+
+Known limit: a library file open in two checkouts lists references from the checkout that opened it first.
 
 R14: the app built with `electron-builder --mac --dir` answered a hover from its own copy of the server.
 It is 43 MB larger than the installed version (510 MB, was 467 MB).
