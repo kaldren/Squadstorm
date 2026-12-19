@@ -71,15 +71,17 @@ const CAPABILITIES = {
   }
 }
 
-/** Renaming changes the name everywhere instead of adding `old as new` to imports. */
-const SETTINGS = { preferences: { useAliasesForRenames: false } }
+const SETTINGS = {
+  // Renaming changes the name everywhere instead of adding `old as new` to imports.
+  preferences: { useAliasesForRenames: false },
+  // Otherwise opening a JavaScript file runs `npm install` for the types of its packages.
+  disableAutomaticTypeAcquisition: true
+}
 
 /** One running server: JSON-RPC over stdio, with messages held back until it has initialized. */
 class Server {
   /** Files open in the editor. */
   readonly open = new Set<string>()
-  /** Files outside the folder that the server pointed at, which the editor may therefore read. */
-  readonly pointedAt = new Set<string>()
   idle: NodeJS.Timeout | null = null
   stopped = false
   private child: ChildProcessWithoutNullStreams
@@ -89,8 +91,10 @@ class Server {
   private held: Message[] | null = []
 
   constructor(
-    private root: string,
+    root: string,
     command: string,
+    /** A definition or reference was found in this file. */
+    private onPointedAt: (path: string) => void,
     onExit: () => void
   ) {
     this.child = spawn(command, ['--lsp', '--stdio'], { cwd: root })
@@ -102,7 +106,7 @@ class Server {
     const exit = () => {
       if (gone) return
       gone = true
-      for (const settle of this.waiting.values()) settle({ result: null })
+      for (const settle of [...this.waiting.values()]) settle({ result: null })
       this.waiting.clear()
       onExit()
     }
@@ -149,7 +153,7 @@ class Server {
   private notePaths(result: unknown): void {
     for (const location of Array.isArray(result) ? result : result ? [result] : []) {
       const path = uriPath(String(location?.targetUri ?? location?.uri ?? ''))
-      if (path && !path.startsWith(this.root + '/')) this.pointedAt.add(path)
+      if (path) this.onPointedAt(path)
     }
   }
 
@@ -201,6 +205,10 @@ class Server {
 export class LanguageServers {
   private servers = new Map<string, Server>()
   private crashes = new Map<string, number[]>()
+  /** Folders whose server crashed too often, with files open that a later one must be told about. */
+  private givenUp = new Set<string>()
+  /** Files a server pointed at, which the editor may therefore read even outside its folder. */
+  private readable = new Set<string>()
 
   constructor(
     /** A folder's server was replaced: the editor must send its open files again. */
@@ -258,9 +266,9 @@ export class LanguageServers {
     this.onRestart(root)
   }
 
-  /** Reads a file outside the folder, but only one the server pointed at (a library's declarations). */
-  async read(root: string, path: string): Promise<ReadResult> {
-    if (!this.servers.get(root)?.pointedAt.has(path)) throw new Error(`Path is outside the workspace: ${path}`)
+  /** Reads a file outside the open folder, but only one a server pointed at (a library's declarations). */
+  async read(path: string): Promise<ReadResult> {
+    if (!this.readable.has(path)) throw new Error(`Path is outside the workspace: ${path}`)
     if ((await stat(path)).size > MAX_LIBRARY_BYTES) return { error: 'File is too large to show here.' }
     return { content: await readFile(path, 'utf8') }
   }
@@ -278,15 +286,24 @@ export class LanguageServers {
     const running = this.servers.get(root)
     if (running) return running
     const recent = (this.crashes.get(root) ?? []).filter((at) => at > Date.now() - 60_000)
-    if (recent.length >= MAX_CRASHES) return null
+    if (recent.length >= MAX_CRASHES) {
+      this.givenUp.add(root)
+      return null
+    }
     try {
-      const server: Server = new Server(root, this.command(), () => {
-        if (server.stopped || this.servers.get(root) !== server) return
-        this.servers.delete(root)
-        this.crashes.set(root, [...recent, Date.now()])
-        this.onRestart(root)
-      })
+      const server: Server = new Server(
+        root,
+        this.command(),
+        (path) => this.readable.add(path),
+        () => {
+          if (server.stopped || this.servers.get(root) !== server) return
+          this.servers.delete(root)
+          this.crashes.set(root, [...recent, Date.now()])
+          this.onRestart(root)
+        }
+      )
       this.servers.set(root, server)
+      if (this.givenUp.delete(root)) this.onRestart(root)
       return server
     } catch {
       // No server for this platform: the editor still works, without language features.

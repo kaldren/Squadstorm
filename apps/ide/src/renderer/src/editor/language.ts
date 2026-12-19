@@ -11,9 +11,9 @@ import {
   type LspRequest,
   type LspTextEdit
 } from '@shared/lsp'
-import { applyTextEdits } from '@shared/textEdit'
+import { applyTextEdits, textsAt } from '@shared/textEdit'
 import { isKeywordAt } from './grammars'
-import { entryOf, loadForPeek, openModel, openOwners, readFile, toLspRange, toRange } from './models'
+import { entryOf, loadForPeek, openModel, openOwners, openVersions, readFile, toLspRange, toRange } from './models'
 import { monaco } from './monaco'
 
 type Model = monaco.editor.ITextModel
@@ -132,28 +132,39 @@ const symbols = (list: LspSymbol[] | null): monaco.languages.DocumentSymbol[] =>
 
 const ipcMessage = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
+interface DiskRename {
+  path: string
+  before: string
+  after: string
+}
+
+/** The editor and the server don't count a byte order mark; the file on disk keeps it. */
+const BOM = '\u{feff}'
+
 /**
- * Renames in files no tab has open, on disk. Every file is read and worked out before the first is
- * written, and none is written over something an agent changed in between.
+ * Works out a rename in a file no tab has open. Refuses when the file isn't what the server saw (an agent
+ * may have just changed it): the edits would land on other text.
  */
-async function renameOnDisk(root: string, changes: { path: string; edits: LspTextEdit[] }[]) {
-  const files = await Promise.all(
-    changes.map(async ({ path, edits }) => {
-      if (!path.startsWith(root + '/')) throw new Error(`${path} is outside the workspace.`)
-      const file = await readFile(root, path)
-      if ('error' in file) throw new Error(`${path}: ${file.error}`)
-      return { path: path.slice(root.length + 1), before: file.content, after: applyTextEdits(file.content, edits) }
-    })
-  )
-  const done: string[] = []
-  for (const { path, before, after } of files) {
-    try {
-      await window.api.files.writeIfUnchanged(root, path, before, after)
-      done.push(path)
-    } catch (e) {
-      throw new Error(ipcMessage(e) + (done.length ? ` Already renamed in: ${done.join(', ')}.` : ''))
-    }
+async function renameInFile(root: string, path: string, list: LspTextEdit[], oldName: string): Promise<DiskRename> {
+  if (!path.startsWith(root + '/')) throw new Error(`${path} is outside the workspace.`)
+  const name = path.slice(root.length + 1)
+  const file = await readFile(root, path)
+  if ('error' in file) throw new Error(`${name}: ${file.error}`)
+  const mark = file.content.startsWith(BOM) ? BOM : ''
+  const text = file.content.slice(mark.length)
+  if (textsAt(text, list.map((e) => e.range)).some((found) => found !== oldName)) {
+    throw new Error(`${name} has just changed, so nothing was renamed. Try again.`)
   }
+  return { path: name, before: file.content, after: mark + applyTextEdits(text, list) }
+}
+
+/** Writes renamed files, never over something an agent wrote in between. */
+async function writeRenamed(root: string, files: DiskRename[]) {
+  const failed: string[] = []
+  for (const { path, before, after } of files) {
+    await window.api.files.writeIfUnchanged(root, path, before, after).catch((e) => failed.push(ipcMessage(e)))
+  }
+  if (failed.length > 0) alert(`Some files still have the old name:\n\n${failed.join('\n')}`)
 }
 
 const { languages } = monaco
@@ -291,39 +302,56 @@ languages.registerRenameProvider(LANGUAGES, {
     if (place?.range) return { range: toRange(place.range), text: place.placeholder ?? model.getValueInRange(toRange(place.range)) }
     return { range: new monaco.Range(1, 1, 1, 1), text: '', rejectReason: "This can't be renamed." }
   },
-  async provideRenameEdits(model, position, newName) {
+  async provideRenameEdits(model, position, newName, token) {
     const none = (rejectReason: string) => ({ edits: [], rejectReason })
-    const version = model.getVersionId()
+    const versions = openVersions()
     const result = await ask<{
       changes?: Record<string, LspTextEdit[]>
       documentChanges?: { textDocument: { uri: string }; edits: LspTextEdit[] }[]
     }>(model, 'textDocument/rename', { ...at(position), newName })
-    const root = entryOf(model)?.root
+    const entry = entryOf(model)
     const changes = [
       ...Object.entries(result?.changes ?? {}).map(([uri, edits]) => ({ path: uriPath(uri), edits })),
       ...(result?.documentChanges ?? []).map((c) => ({ path: uriPath(c.textDocument.uri), edits: c.edits }))
     ].filter((c): c is { path: string; edits: LspTextEdit[] } => c.path !== null)
-    if (!root || changes.length === 0) return none("This can't be renamed.")
+    const here = edits(changes.find((c) => c.path === entry?.path)?.edits)
+    const target = here.find((e) => monaco.Range.containsPosition(e.range, position))
+    if (!entry || !target) return none("This can't be renamed.")
+    const oldName = model.getValueInRange(target.range)
+    const open = changes.filter((c) => openModel(c.path))
+    let files: DiskRename[]
     try {
-      await renameOnDisk(root, changes.filter((c) => !openModel(c.path)))
+      files = await Promise.all(
+        changes.filter((c) => !openModel(c.path)).map((c) => renameInFile(entry.root, c.path, c.edits, oldName))
+      )
     } catch (e) {
       return none((e as Error).message)
     }
-    if (model.getVersionId() !== version) return none('The file changed while renaming. Rename again.')
-    // Open files change in the editor, where it can be undone. Those without other unsaved edits are then
-    // saved, so the project on disk isn't left half renamed.
-    const open = changes.filter((c) => openModel(c.path))
-    for (const { path } of open) {
-      const owner = openOwners(path).find((o) => !o.isDirty())
-      const off = openModel(path)!.onDidChangeContent(() => {
-        off.dispose()
-        setTimeout(() => owner?.save())
+    if (token.isCancellationRequested) return none('')
+
+    // Open files change in the editor, where it can be undone. Only once that has happened are the others
+    // written, because Monaco drops a rename when the cursor moves or the text changes before it is ready.
+    // Open files without other unsaved edits are saved too, so the disk isn't left half renamed.
+    const clean = open.flatMap((c) => openOwners(c.path).find((o) => !o.isDirty()) ?? [])
+    const applied = model.onDidChangeContent(({ changes }) => {
+      applied.dispose()
+      const renamed = (c: monaco.editor.IModelContentChange) =>
+        here.some((e) => e.text === c.text && monaco.Range.equalsRange(e.range, c.range))
+      if (changes.length !== here.length || !changes.every(renamed)) return
+      setTimeout(() => {
+        for (const owner of clean) owner.save()
+        void writeRenamed(entry.root, files)
       })
-      setTimeout(() => off.dispose(), 2000)
-    }
+    })
+    setTimeout(() => applied.dispose(), 5000)
     return {
       edits: open.flatMap((c) =>
-        edits(c.edits).map((textEdit) => ({ resource: monaco.Uri.file(c.path), textEdit, versionId: undefined }))
+        edits(c.edits).map((textEdit) => ({
+          resource: monaco.Uri.file(c.path),
+          textEdit,
+          // Monaco refuses the rename if an open file has changed since it was asked for.
+          versionId: versions.get(c.path)
+        }))
       )
     }
   }

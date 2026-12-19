@@ -40,6 +40,8 @@ export const toRange = ({ start, end }: LspRange): monaco.IRange => ({
 export const entryOf = (model: monaco.editor.ITextModel): Entry | undefined => entries.get(model.uri.path)
 export const isOpen = (path: string) => (entries.get(path)?.owners.size ?? 0) > 0
 export const openOwners = (path: string) => [...(entries.get(path)?.owners ?? [])]
+/** Which version each open file is at. */
+export const openVersions = () => new Map([...entries.values()].filter((e) => e.owners.size > 0).map((e) => [e.path, e.model.getVersionId()]))
 export const openModel = (path: string) => (isOpen(path) ? entries.get(path)!.model : null)
 
 /** A path as people know it: relative to the folder it is in, when one is open. */
@@ -51,7 +53,7 @@ setDisplayPath((path) => {
 
 /** Reads a file by absolute path, inside the folder or a library the server pointed at. */
 export const readFile = (root: string, path: string) =>
-  path.startsWith(root + '/') ? window.api.files.read(root, path.slice(root.length + 1)) : window.api.lang.read(root, path)
+  path.startsWith(root + '/') ? window.api.files.read(root, path.slice(root.length + 1)) : window.api.lang.read(path)
 
 function create(root: string, path: string, content: string): Entry {
   const model = monaco.editor.createModel(content, languageOf(path), monaco.Uri.file(path))

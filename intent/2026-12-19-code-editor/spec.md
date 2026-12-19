@@ -43,6 +43,8 @@ race behind the bug. The server's semantic tokens refine names (a parameter, a c
 
 **Dirty state** compares version numbers instead of the whole text on every key.
 
+**No downloads.** The server's automatic type download is off: it would run `npm install` unasked.
+
 ## Risk
 - Replacing the editor touches conflicts and saving, where a mistake loses work. The existing e2e tests for
   those flows are the safety net: only their selectors change, never what they assert.

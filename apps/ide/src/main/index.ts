@@ -253,7 +253,7 @@ function registerIpc(): void {
   ipcMain.on('lang:notify', (_e, root: string, method: LspNotification, params: unknown) => {
     if (LSP_NOTIFICATIONS.includes(method)) languageServers.notify(root, method, params)
   })
-  ipcMain.handle('lang:read', (_e, root: string, path: string) => languageServers.read(root, path))
+  ipcMain.handle('lang:read', (_e, path: string) => languageServers.read(path))
 
   ipcMain.handle('git:status', (_e, root: string) => gitStatus(root))
   ipcMain.handle('git:log', (_e, root: string) => gitLog(root))

@@ -318,8 +318,8 @@ test('code view: long lines wrap to the editor width', async () => {
 
   // Nothing to scroll sideways, and the long line takes several rows.
   const rows = await editorRows(page)
-  const box = (await code.boundingBox())!
-  for (const row of rows) expect(row.right).toBeLessThanOrEqual(box.x + box.width)
+  const minimap = (await code.locator('.minimap').boundingBox())!
+  for (const row of rows) expect(row.right).toBeLessThanOrEqual(minimap.x)
   const wrapped = rows.filter((row) => row.text.includes('word'))
   expect(wrapped.length).toBeGreaterThan(1)
 

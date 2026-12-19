@@ -1,10 +1,11 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LanguageServers, serverPath } from '../src/main/lsp'
 import { keywordHelp } from '@shared/keywords'
-import { fileUri, lspLanguage, uriPath } from '@shared/lsp'
+import { fileUri, lspLanguage, uriPath, type LspTextEdit } from '@shared/lsp'
+import { textsAt } from '@shared/textEdit'
 
 describe('paths and languages', () => {
   it('turns paths into URIs and back', () => {
@@ -79,6 +80,32 @@ describe('LanguageServers, with the real server', () => {
     expect(Object.values(edits).flat().every((e) => e.newText === 'hello')).toBe(true)
   })
 
+  it('gives ranges that hold exactly the old name, however it is written', async () => {
+    const text = "export const o = { 'greet': 1 }\nexport const { greet } = o\no['greet']\nconst p = { greet }\n"
+    writeFileSync(join(root, 'names.ts'), text)
+    open('names.ts')
+    for (const [line, character] of [[0, 21], [1, 16]]) {
+      const edit = (await servers.request(root, 'textDocument/rename', { ...at('names.ts', line, character), newName: 'hi' })) as any
+      const list = Object.values(edit.changes as Record<string, LspTextEdit[]>).flat()
+      expect(list.length).toBeGreaterThan(1)
+      expect(new Set(textsAt(text, list.map((e) => e.range)))).toEqual(new Set(['greet']))
+    }
+  })
+
+  it('never runs a package manager for the types of a JavaScript project', async () => {
+    const bin = mkdtempSync(join(tmpdir(), 'squadstorm-bin-'))
+    writeFileSync(join(bin, 'npm'), `#!/bin/sh\necho "$@" >> '${bin}/ran'\n`, { mode: 0o755 })
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH}`)
+    vi.stubEnv('HOME', mkdtempSync(join(tmpdir(), 'squadstorm-home-')))
+    writeFileSync(join(root, 'package.json'), '{"dependencies":{"lodash":"1"}}')
+    writeFileSync(join(root, 'x.js'), 'const _ = require("lodash")\n')
+    open('x.js')
+    await hover('x.js', 0, 7)
+    await new Promise((r) => setTimeout(r, 1000))
+    vi.unstubAllEnvs()
+    expect(existsSync(join(bin, 'ran'))).toBe(false)
+  })
+
   it('follows files that appear, change and go away on disk', async () => {
     writeFileSync(join(root, 'c.ts'), 'import { later } from "./later"\nlater\n')
     open('c.ts')
@@ -107,12 +134,15 @@ describe('LanguageServers, with the real server', () => {
   it('reads a file outside the folder only after the server pointed at it', async () => {
     writeFileSync(join(root, 'd.ts'), '[1].includes(1)\n')
     open('d.ts')
-    await expect(servers.read(root, '/etc/hosts')).rejects.toThrow(/outside/)
+    await expect(servers.read('/etc/hosts')).rejects.toThrow(/outside/)
     const [link] = (await servers.request(root, 'textDocument/definition', at('d.ts', 0, 6))) as any[]
     const path = uriPath(link.targetUri)!
     expect(path.startsWith(root)).toBe(false)
-    expect(await servers.read(root, path)).toEqual({ content: expect.stringContaining('includes(') })
-    await expect(servers.read(root, '/etc/hosts')).rejects.toThrow(/outside/)
+    expect(await servers.read(path)).toEqual({ content: expect.stringContaining('includes(') })
+    await expect(servers.read('/etc/hosts')).rejects.toThrow(/outside/)
+    // Still readable after the server was replaced, when its tab is opened again.
+    servers.restart(root)
+    expect(await servers.read(path)).toHaveProperty('content')
   })
 
   it('answers null without a server, and stops one nobody uses', async () => {
@@ -136,5 +166,22 @@ describe('LanguageServers, with the real server', () => {
     await new Promise((r) => setTimeout(r, 100))
     expect(restarted).toHaveBeenCalledTimes(3)
     expect(await hover('b.ts', 1, 1)).toBeUndefined()
+  })
+
+  it('asks for every open file once a server it had given up on works again', async () => {
+    let command = '/usr/bin/false'
+    servers = new LanguageServers(restarted, () => command)
+    for (let i = 1; i <= 3; i++) {
+      open('b.ts')
+      await vi.waitFor(() => expect(restarted).toHaveBeenCalledTimes(i))
+    }
+    open('b.ts')
+    expect(restarted).toHaveBeenCalledTimes(3)
+    command = serverPath()
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 120_000 })
+    open('a.ts')
+    vi.useRealTimers()
+    expect(restarted).toHaveBeenCalledTimes(4)
+    expect(await hover('a.ts', 1, 17)).toContain('greet')
   })
 })

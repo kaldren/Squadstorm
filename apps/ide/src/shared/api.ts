@@ -113,8 +113,8 @@ export interface SquadstormApi {
     /** Null when the server isn't running. */
     request(root: string, method: LspRequest, params: unknown): Promise<unknown>
     notify(root: string, method: LspNotification, params: unknown): void
-    /** A file outside the folder (absolute path), allowed only once the server has pointed at it. */
-    read(root: string, path: string): Promise<ReadResult>
+    /** A file outside the open folder (absolute path), allowed only once a server has pointed at it. */
+    read(path: string): Promise<ReadResult>
     /** The folder has a new server, which needs every open file sent again. */
     onRestart(listener: (root: string) => void): () => void
   }

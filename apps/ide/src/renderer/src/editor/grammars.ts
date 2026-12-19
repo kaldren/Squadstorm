@@ -247,11 +247,22 @@ export function loadGrammar(language: string): Promise<void> {
   return loading
 }
 
-/** Whether the word at a position is coloured as a keyword (so not a comment, a string or JSX text). */
+/** Monaco's own record of a line's colours; not in its public types. */
+interface Tokenized {
+  tokenization: {
+    getLineTokens(line: number): { findTokenIndexAtOffset(offset: number): number; getClassName(index: number): string }
+  }
+}
+
+/** Whether the word at a position, which is on screen, has a keyword's colour (so it isn't in a comment, a string or JSX text). */
 export function isKeywordAt(model: monaco.editor.ITextModel, { lineNumber, column }: monaco.IPosition): boolean {
-  const text = model.getValueInRange({ startLineNumber: 1, startColumn: 1, endLineNumber: lineNumber, endColumn: model.getLineMaxColumn(lineNumber) })
-  const line = monaco.editor.tokenize(text, model.getLanguageId()).at(-1) ?? []
-  const token = line.filter((t) => t.offset < column).at(-1)
-  const color = /^c(\d+)s\d+$/.exec(token?.type ?? '')?.[1]
-  return color !== undefined && [p.keyword, p.control, p.type].includes(colors[Number(color)]?.toLowerCase())
+  const line = (model as unknown as Tokenized).tokenization.getLineTokens(lineNumber)
+  const probe = document.createElement('span')
+  probe.className = line.getClassName(line.findTokenIndexAtOffset(column - 1))
+  document.body.append(probe)
+  const color = getComputedStyle(probe).color
+  probe.remove()
+  const [r, g, b] = (color.match(/\d+/g) ?? []).map(Number)
+  const hex = '#' + [r, g, b].map((n) => (n ?? 0).toString(16).padStart(2, '0')).join('')
+  return [p.keyword, p.control, p.type].includes(hex)
 }

@@ -205,6 +205,38 @@ test('F2 renames everywhere: in the editor for open files, on disk for the other
   await app.close()
 })
 
+test('a rename keeps a byte order mark and everything after it intact', async () => {
+  const { app, page, disk } = await launch({ 'src/marked.ts': '\u{feff}' + OTHER.replace('other =', 'marked =') })
+  await openFile(page, 'src/main.ts')
+  await clickWord(page, 'greet(')
+  await page.keyboard.press('F2')
+  await page.locator('.rename-box input').fill('welcome')
+  await page.keyboard.press('Enter')
+  await expect
+    .poll(() => disk('src/marked.ts'))
+    .toBe("\u{feff}import { welcome } from './greet'\n\nexport const marked = welcome('other')\n")
+  await app.close()
+})
+
+test('a rename interrupted halfway changes every file or none', async () => {
+  const { app, page, disk } = await launch()
+  await openFile(page, 'src/main.ts')
+  for (const name of ['first', 'second', 'third']) {
+    await clickWord(page, '(', 0)
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('F2')
+    await page.locator('.rename-box input').fill(name)
+    await page.keyboard.press('Enter')
+    // Moving the cursor makes the editor drop a rename that isn't ready yet.
+    await page.keyboard.press('ArrowDown')
+    await page.waitForTimeout(800)
+    const uses = ['src/main.ts', 'src/other.ts', 'src/greet.ts'].map((path) => disk(path).includes(name))
+    expect(new Set(uses).size, `${name}: ${uses}`).toBe(1)
+    await expect(page.getByTestId('dirty-dot')).toHaveCount(0)
+  }
+  await app.close()
+})
+
 test('⇧⌥F formats the document', async () => {
   const { app, page, disk } = await launch({ 'src/messy.ts': 'const  a={b:1}\nif(a.b){\nconsole.log( a )\n}\n' })
   await openFile(page, 'src/messy.ts')

@@ -1,4 +1,4 @@
-import type { LspPosition, LspTextEdit } from './lsp'
+import type { LspPosition, LspRange, LspTextEdit } from './lsp'
 
 /** Replaces `from`–`to` (offsets) with `insert`. */
 export interface TextChange {
@@ -29,12 +29,23 @@ export function smallestChange(before: string, after: string): TextChange | null
   return { from: start, to: before.length - end, insert: after.slice(start, after.length - end) }
 }
 
-/** Applies a server's edits, whose positions all refer to the text before any of them. */
-export function applyTextEdits(text: string, edits: LspTextEdit[]): string {
+/** Turns a server's positions into offsets. */
+function offsetsIn(text: string) {
   const starts = [0]
   for (const match of text.matchAll(/\r\n|\r|\n/g)) starts.push(match.index + match[0].length)
-  const offset = ({ line, character }: LspPosition) =>
+  return ({ line, character }: LspPosition) =>
     line >= starts.length ? text.length : Math.min(starts[line] + character, starts[line + 1] ?? text.length)
+}
+
+/** What a text holds at each range. */
+export function textsAt(text: string, ranges: LspRange[]): string[] {
+  const offset = offsetsIn(text)
+  return ranges.map(({ start, end }) => text.slice(offset(start), offset(end)))
+}
+
+/** Applies a server's edits, whose positions all refer to the text before any of them. */
+export function applyTextEdits(text: string, edits: LspTextEdit[]): string {
+  const offset = offsetsIn(text)
   let out = ''
   let at = 0
   for (const edit of edits

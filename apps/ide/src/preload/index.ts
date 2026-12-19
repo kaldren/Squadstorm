@@ -41,7 +41,7 @@ const api: SquadstormApi = {
   lang: {
     request: (root, method, params) => ipcRenderer.invoke('lang:request', root, method, params),
     notify: (root, method, params) => ipcRenderer.send('lang:notify', root, method, params),
-    read: (root, path) => ipcRenderer.invoke('lang:read', root, path),
+    read: (path) => ipcRenderer.invoke('lang:read', path),
     onRestart: (listener) => {
       const handler = (_e: IpcRendererEvent, root: string) => listener(root)
       ipcRenderer.on('lang:restarted', handler)

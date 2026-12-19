@@ -60,3 +60,30 @@ Spec: [spec.md](spec.md)
   times. Monaco, like VS Code, undoes word by word. What it asserts is unchanged.
 - e2e "searches file contents": the selected match is checked by its position (Ln 3, Col 24, 6 selected)
   instead of CodeMirror's highlight of the other matches.
+- e2e "long lines wrap" and "reopens where it was scrolled to" are rewritten, not only re-pointed, because
+  Monaco draws each wrapped row as its own element and scrolls without a native scrollbar. They check the same
+  things: text ends before the minimap, a wrapped line keeps one number, the same row is back at the same height.
+- TypeScript's automatic type download is off. Left on, opening a JavaScript file runs `npm install`.
+
+## Review
+A separate reviewer read the diff. Its Important findings, all fixed with a test where one can show it:
+- Rename damaged closed files with a byte order mark, and could apply outdated positions to a file an agent had
+  just changed. Every place must now hold the old name, or nothing is renamed.
+- A rename Monaco dropped halfway had already written the closed files. They are now written only once the
+  editor has made its own changes.
+- A library file open in two checkouts could not be followed further from the second one.
+- The automatic type download (see Deviations).
+
+## Results
+Same script and Mac as the numbers in intent.md; times in ms.
+| | Before | After |
+| --- | --- | --- |
+| First file coloured | 45 | 82 |
+| Second file of the same language coloured | never | 36 |
+| 9,672-line file coloured | never | 54 to 71 |
+| Main thread busy per key in that file, median | 7.3 | 7.2 |
+| Scrolling that file, median frame | 8.3 | 8.3 |
+| App start to the setup screen | 1,116 | 1,080 |
+
+R14: the app built with `electron-builder --mac --dir` answered a hover from its own copy of the server.
+It is 43 MB larger than the installed version (510 MB, was 467 MB).

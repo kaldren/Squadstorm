@@ -379,6 +379,10 @@ test('links in the preview', async () => {
   await expect(page.getByTestId('editor-tab')).toHaveCount(2)
   await expect(page.getByTestId('editor-tab').filter({ hasText: 'notes.md' })).toHaveAttribute('aria-selected', 'true')
   await expect(preview.locator('h1')).toHaveText('Notes')
+
+  // Going back returns to the preview the link was in, not to its source.
+  await page.keyboard.press('Control+Minus')
+  await expect(preview.locator('h1')).toHaveText('Guide')
   await app.close()
 })
 

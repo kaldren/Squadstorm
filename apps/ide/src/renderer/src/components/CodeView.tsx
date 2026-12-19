@@ -17,6 +17,9 @@ import { SearchPanel } from './SearchPanel'
 // In a chunk of its own, loaded once the app is up (see main.tsx), so the app doesn't start slower for it.
 const CodeEditor = lazy(() => import('./CodeEditor').then((m) => ({ default: m.CodeEditor })))
 
+/** Somewhere to come back to; a markdown file may have been showing its preview. */
+type Place = Spot & { preview?: boolean }
+
 /** How many places ⌃- can go back through. */
 const MAX_HISTORY = 100
 
@@ -103,22 +106,23 @@ export function CodeView({ workspaceId, root, hidden }: { workspaceId: string; r
   }, [hidden])
 
   // Places left behind by opening a file or following a definition, as in a browser.
-  const places = useRef<{ back: Spot[]; forward: Spot[] }>({ back: [], forward: [] })
+  const places = useRef<{ back: Place[]; forward: Place[] }>({ back: [], forward: [] })
   /** Where the cursor last was in each file. */
   const cursors = useRef(new Map<string, Spot>())
-  const here = (): Spot | null => (active === null ? null : (cursors.current.get(active) ?? { path: active, line: 1, column: 1 }))
+  const here = (): Place | null =>
+    active === null ? null : { ...(cursors.current.get(active) ?? { path: active, line: 1, column: 1 }), preview: previews.has(active) }
 
   const leave = () => {
     const from = here()
     if (from) places.current = { back: [...places.current.back, from].slice(-MAX_HISTORY), forward: [] }
   }
 
-  const goTo = ({ path, line, column }: Spot) => {
+  const goTo = ({ path, line, column, preview }: Place) => {
     setDiff(null)
     setReviewing(false)
-    setPreviews((p) => toggleIn(p, path, false))
+    setPreviews((p) => toggleIn(p, path, !!preview))
     setSearchSelected(null)
-    setReveal({ path, line, column: column - 1, length: 0 })
+    if (!preview) setReveal({ path, line, column: column - 1, length: 0 })
     setTabs((t) => (t.includes(path) ? t : [...t, path]))
     setActive(path)
   }
