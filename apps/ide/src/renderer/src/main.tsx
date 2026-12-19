@@ -8,3 +8,6 @@ import { App } from './App'
 for (const type of ['dragover', 'drop'] as const) window.addEventListener(type, (e) => e.preventDefault())
 
 createRoot(document.getElementById('root')!).render(<App />)
+
+// The code editor is large: load it while nobody is waiting, so the first file opens at once.
+requestIdleCallback(() => void import('./components/CodeEditor'), { timeout: 2000 })

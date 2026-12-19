@@ -19,7 +19,7 @@ Spec: [spec.md](spec.md)
 | `src/renderer/src/components/CodeEditor.tsx` | Rewritten on Monaco with the same props and behaviour |
 | `src/renderer/src/components/CodeView.tsx` | Read-only outside tabs, back/forward, ⇧⌘P, lazy editor |
 | `DiffView`, `ReviewView`, `markdown/render.ts`, `main.css` | Shared palette |
-| `package.json` | `monaco-editor`, `shiki` (dev: bundled); `typescript` becomes a runtime dependency, unpacked from the asar |
+| `package.json` | `monaco-editor`, `shiki` (dev: bundled); `typescript` becomes a runtime dependency, unpacked from the asar (see Deviations) |
 | `e2e/editor.ts`, `e2e/language.spec.ts`, existing specs | Editor selectors in one helper; new tests |
 | `README.md` | Code view, shortcuts and tech table |
 
@@ -50,4 +50,13 @@ Spec: [spec.md](spec.md)
 | Speed | The measuring script from intent.md, before and after |
 
 ## Deviations
-None yet.
+- `typescript` stays a dev dependency. electron-builder drops every `.d.ts` from packaged dependencies and
+  the server doesn't start without them, so `scripts/pack-language-server.mjs` copies the server into
+  `Resources/typescript` and runs it once: a broken copy fails the build. Found by running the packaged app.
+- Added `src/renderer/src/editor/services.ts` (peek views name files by their place in the project) and
+  `components/EditorStatus.tsx` (line, column, indentation, language).
+- A server is restarted when packages finish installing, since `node_modules` isn't watched.
+- e2e "the preview shows unsaved edits": the test presses ⌘Z until the file is clean instead of at most three
+  times. Monaco, like VS Code, undoes word by word. What it asserts is unchanged.
+- e2e "searches file contents": the selected match is checked by its position (Ln 3, Col 24, 6 selected)
+  instead of CodeMirror's highlight of the other matches.

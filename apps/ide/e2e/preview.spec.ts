@@ -2,6 +2,7 @@ import { _electron as electron, expect, type ElectronApplication, type Page, tes
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { editorRows, editorText } from './editor'
 
 // A 4×4 PNG in the accent blue.
 const LOGO = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEUlEQVR4nGOomfMfjhiI4wAAXZEhcW5p1gkAAAAASUVORK5CYII='
@@ -102,7 +103,7 @@ test('preview renders a markdown file and toggles back', async () => {
   const { app, page } = await launch()
   const toggle = page.getByTestId('markdown-preview-toggle')
   const preview = page.getByTestId('markdown-preview')
-  const editor = page.locator('.cm-content')
+  const editor = editorText(page)
 
   // Only markdown files can be previewed.
   await openFile(page, 'a.ts')
@@ -146,7 +147,7 @@ test('preview renders a markdown file and toggles back', async () => {
   await toggle.click()
   await expect(preview).toHaveCount(0)
   await expect(page.getByTestId('code-editor')).toBeVisible()
-  await expect(editor.locator('.cm-line').first()).toHaveText('# Guide')
+  expect((await editorRows(page))[0].text).toBe('# Guide')
   await expect(page.getByTestId('dirty-dot')).toHaveCount(0)
   await app.close()
 })
@@ -154,7 +155,7 @@ test('preview renders a markdown file and toggles back', async () => {
 test('⌘⇧V toggles the preview', async () => {
   const { app, page, project } = await launch()
   const preview = page.getByTestId('markdown-preview')
-  const editor = page.locator('.cm-content')
+  const editor = editorText(page)
 
   await openFile(page, 'guide.md')
   await editor.click()
@@ -178,7 +179,7 @@ test('⌘⇧V toggles the preview', async () => {
 test('each tab remembers its preview', async () => {
   const { app, page } = await launch()
   const preview = page.getByTestId('markdown-preview')
-  const editor = page.locator('.cm-content')
+  const editor = editorText(page)
   const tabs = page.getByTestId('editor-tab')
 
   await openFile(page, 'guide.md')
@@ -208,7 +209,7 @@ test('the preview shows unsaved edits and follows agent edits', async () => {
   const { app, page, project } = await launch()
   const preview = page.getByTestId('markdown-preview')
   const toggle = page.getByTestId('markdown-preview-toggle')
-  const editor = page.locator('.cm-content')
+  const editor = editorText(page)
 
   await openFile(page, 'notes.md')
   await editor.click()
@@ -227,7 +228,8 @@ test('the preview shows unsaved edits and follows agent edits', async () => {
   // Back in the source, undo still takes the edit away.
   await toggle.click()
   await expect(editor).not.toContainText('xyz')
-  for (let i = 0; i < 3 && (await editor.textContent())?.includes('Draft heading'); i++) await page.keyboard.press('Meta+z')
+  // Word by word, so as many times as it takes.
+  for (let i = 0; i < 10 && (await page.getByTestId('dirty-dot').count()) > 0; i++) await page.keyboard.press('Meta+z')
   await expect(editor).not.toContainText('Draft heading')
   await expect(page.getByTestId('dirty-dot')).toHaveCount(0)
 
@@ -243,7 +245,7 @@ test('a conflict while previewing: compare, then reload into the preview', async
   const { app, page, project } = await launch()
   const preview = page.getByTestId('markdown-preview')
   const banner = page.getByTestId('disk-conflict')
-  const editor = page.locator('.cm-content')
+  const editor = editorText(page)
 
   await openFile(page, 'notes.md')
   await editor.click()
@@ -328,7 +330,7 @@ test('a search match in a previewed file shows its source', async () => {
   await expect(preview).toHaveCount(0)
   await expect(page.getByTestId('code-editor')).toBeVisible()
   await expect(toggle).toHaveAttribute('aria-pressed', 'false')
-  await expect(page.locator('.cm-selectionMatch, .cm-content')).toContainText('More filler 7.')
+  await expect(editorText(page)).toContainText('More filler 7.')
   await app.close()
 })
 

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { cursorRow, editorRows, editorText } from './editor'
 
 test('code view: browse, edit, save, follow agent edits, switch back', async () => {
   const userData = mkdtempSync(join(tmpdir(), 'squadstorm-e2e-data-'))
@@ -31,7 +32,7 @@ test('code view: browse, edit, save, follow agent edits, switch back', async () 
 
   await entries.filter({ hasText: 'src' }).click()
   await page.getByTestId('file-entry').filter({ hasText: 'index.ts' }).click()
-  const editor = page.locator('.cm-content')
+  const editor = editorText(page)
   await expect(editor).toContainText('export const answer = 1')
 
   // Edit and save with ⌘S.
@@ -80,7 +81,7 @@ test("code view: a save never overwrites an agent's change", async () => {
   await page.getByTestId('start').click()
   await page.getByRole('tab', { name: 'Code' }).click()
   await page.getByTestId('file-entry').filter({ hasText: 'index.ts' }).click()
-  const editor = page.getByTestId('code-editor').locator('.cm-content')
+  const editor = editorText(page)
   await expect(editor).toContainText('export const answer = 1')
   const banner = page.getByTestId('disk-conflict')
   const typeAtEnd = async (text: string) => {
@@ -191,7 +192,7 @@ test('code view: ⌘P finds and opens files', async () => {
   await page.keyboard.press('Enter')
   await expect(input).toBeHidden()
   await expect(page.getByTestId('editor-tab')).toHaveText([/^CodeView\.tsx/])
-  await expect(page.locator('.cm-content')).toContainText('export const view = 1')
+  await expect(editorText(page)).toContainText('export const view = 1')
 
   // Escape closes without opening anything; files added since are found next time.
   writeFileSync(join(project, 'src', 'later.ts'), '')
@@ -271,11 +272,12 @@ test('code view: ⌘⇧F searches file contents and jumps to matches', async () 
   // Clicking a match opens the file with the match selected.
   await matches.nth(2).click()
   await expect(page.getByTestId('editor-tab')).toHaveText([/^a\.ts/])
-  await expect(page.locator('.cm-activeLine')).toHaveText('const answers = [answer]')
-  // The selection is drawn, not native; CodeMirror marks the other occurrences of it, though.
-  await expect(page.locator('.cm-editor')).toHaveClass(/cm-focused/)
-  await expect(page.locator('.cm-selectionBackground')).toHaveCount(1)
-  await expect(page.locator('.cm-activeLine .cm-selectionMatch')).toHaveText('answer')
+  await expect.poll(() => cursorRow(page)).toBe('const answers = [answer]')
+  // The selection is drawn, not native: exactly the second "answer" on line 3.
+  const code = page.getByTestId('code-editor')
+  await expect(code.locator('.monaco-editor').first()).toHaveClass(/focused/)
+  await expect(code.locator('.selected-text')).toHaveCount(1)
+  await expect(page.getByTestId('editor-status')).toContainText('Ln 3, Col 24 (6 selected)')
   await expect(matches.nth(2)).toHaveAttribute('aria-selected', 'true')
 
   // Files agents write show up in the results without searching again.
@@ -311,26 +313,23 @@ test('code view: long lines wrap to the editor width', async () => {
 
   await page.getByTestId('file-entry').filter({ hasText: 'notes.txt' }).click()
   const code = page.getByTestId('code-editor')
-  const editor = code.locator('.cm-content')
+  const editor = editorText(page)
   await expect(editor).toContainText('word199')
 
   // Nothing to scroll sideways, and the long line takes several rows.
-  const { scrollWidth, clientWidth } = await code.locator('.cm-scroller').evaluate((el) => ({
-    scrollWidth: el.scrollWidth,
-    clientWidth: el.clientWidth
-  }))
-  expect(scrollWidth).toBeLessThanOrEqual(clientWidth)
-  const lines = code.locator('.cm-line')
-  const rows = await lines
-    .nth(1)
-    .evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)))
-  expect(rows).toBeGreaterThan(1)
+  const rows = await editorRows(page)
+  const box = (await code.boundingBox())!
+  for (const row of rows) expect(row.right).toBeLessThanOrEqual(box.x + box.width)
+  const wrapped = rows.filter((row) => row.text.includes('word'))
+  expect(wrapped.length).toBeGreaterThan(1)
 
   // Still one real line: four lines (the last one empty), and number 3 sits beside "last", below the wrapped rows.
-  await expect(lines).toHaveCount(4)
+  const numbers = code.locator('.margin .line-numbers')
+  await expect(numbers).toHaveCount(4)
+  const last = rows.find((row) => row.text === 'last')!
+  expect(last.top).toBeGreaterThan(wrapped.at(-1)!.top)
   const top = (l: Locator) => l.evaluate((el) => el.getBoundingClientRect().top)
-  const three = code.locator('.cm-lineNumbers .cm-gutterElement').getByText('3', { exact: true })
-  expect(Math.abs((await top(three)) - (await top(lines.nth(2))))).toBeLessThan(2)
+  expect(Math.abs((await top(numbers.getByText('3', { exact: true }))) - last.top)).toBeLessThan(2)
 
   // Wrapping is only on screen: an edit saves as one line plus the edit, with no breaks added.
   await editor.click()
@@ -358,33 +357,25 @@ test('code view: a wrapped file reopens where it was scrolled to', async () => {
 
   await page.getByTestId('file-entry').filter({ hasText: 'long.txt' }).click()
   const code = page.getByTestId('code-editor')
-  await expect(code.locator('.cm-content')).toContainText('P0 ')
-  const scroller = code.locator('.cm-scroller')
-  /** The paragraph at the top of the editor. */
-  const topParagraph = () =>
-    scroller.evaluate((el) => {
-      const top = el.getBoundingClientRect().top
-      const line = [...el.querySelectorAll('.cm-line')].find((l) => l.getBoundingClientRect().bottom > top + 1)
-      return line?.textContent?.split(' ')[0]
-    })
+  await expect(editorText(page)).toContainText('P0 ')
+  const box = (await code.boundingBox())!
+  /** The first paragraph that starts on screen, and how far down the editor it does. */
+  const topParagraph = async () => {
+    const row = (await editorRows(page)).find((r) => r.top >= box.y - 1 && /^P\d+ /.test(r.text))
+    return row && `${row.text.split(' ')[0]} at ${Math.round(row.top - box.y)}`
+  }
 
-  // Scroll down the way a reader does, so the editor measures every paragraph on the way.
-  await scroller.evaluate(async (el) => {
-    const frame = () => new Promise((r) => requestAnimationFrame(r))
-    while (el.scrollTop < el.scrollHeight * 0.7) {
-      el.scrollTop += el.clientHeight / 2
-      await frame()
-      await frame()
-    }
-  })
-  await expect.poll(topParagraph).toMatch(/^P\d+$/)
-  // Let the editor measure what came into view; the top paragraph settles.
-  await page.waitForTimeout(300)
+  // Scroll down the way a reader does.
+  await page.mouse.move(box.x + box.width / 3, box.y + box.height / 2)
+  for (let i = 0; i < 40; i++) await page.mouse.wheel(0, box.height / 2)
+  // Let the scrolling come to rest.
+  await page.waitForTimeout(500)
   const before = await topParagraph()
-  expect(before).not.toBe('P0')
+  expect(before).toMatch(/^P\d+ at/)
+  expect(before).not.toMatch(/^P0 /)
 
   await page.getByTestId('file-entry').filter({ hasText: 'other.txt' }).click()
-  await expect(code.locator('.cm-content')).toHaveText('other')
+  await expect(editorText(page)).toHaveText('other')
   await page.getByTestId('editor-tab').filter({ hasText: 'long.txt' }).click()
   await expect.poll(topParagraph).toBe(before)
   // And it stays there once the editor has measured what is on screen.
@@ -403,7 +394,7 @@ test('code view: every file opens with its colours, not only the first of its la
   const colours = () =>
     page
       .getByTestId('code-editor')
-      .locator('.cm-line span, .view-line span')
+      .locator('.view-line span')
       .evaluateAll((spans) => new Set(spans.map((s) => getComputedStyle(s).color)).size)
   for (const name of ['a.ts', 'b.ts', 'c.ts']) {
     await page.getByTestId('file-entry').filter({ hasText: name }).click()
