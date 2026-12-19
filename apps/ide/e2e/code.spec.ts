@@ -393,3 +393,25 @@ test('code view: a wrapped file reopens where it was scrolled to', async () => {
 
   await app.close()
 })
+
+test('code view: every file opens with its colours, not only the first of its language', async () => {
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'squadstorm-e2e-project-')))
+  const source = "// note\nexport const answer = 42\nexport function greet(name: string) {\n  return 'hi ' + name\n}\n"
+  for (const name of ['a.ts', 'b.ts', 'c.ts']) writeFileSync(join(project, name), source)
+  const { app, page } = await openCode(project)
+
+  const colours = () =>
+    page
+      .getByTestId('code-editor')
+      .locator('.cm-line span, .view-line span')
+      .evaluateAll((spans) => new Set(spans.map((s) => getComputedStyle(s).color)).size)
+  for (const name of ['a.ts', 'b.ts', 'c.ts']) {
+    await page.getByTestId('file-entry').filter({ hasText: name }).click()
+    await expect(page.getByRole('tab', { name, selected: true })).toBeVisible()
+    await expect(page.getByTestId('code-editor')).toContainText('greet')
+    // Comment, keyword, number, string and names each have their own.
+    await expect.poll(colours, { message: `colours in ${name}` }).toBeGreaterThanOrEqual(4)
+  }
+
+  await app.close()
+})
