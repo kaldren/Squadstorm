@@ -1,0 +1,53 @@
+# Plan: Make Code mode feel like VS Code
+
+Status: draft (approval gate waived by the owner, see intent.md).
+Spec: [spec.md](spec.md)
+
+## Files
+| File (under `apps/ide/`) | Change |
+| --- | --- |
+| `src/shared/lsp.ts` | New. The messages allowed through, URI ↔ path, language ids, shared by both sides |
+| `src/shared/textEdit.ts` | New. Smallest edit between two texts; applying server edits to text |
+| `src/shared/keywords.ts` | New. What each TS/JS keyword does |
+| `src/main/lsp.ts` | New. Runs the language servers: start, queue, restart, stop, framing |
+| `src/main/index.ts`, `src/preload/index.ts`, `src/shared/api.ts` | The `lang` bridge; watcher changes forwarded |
+| `src/renderer/src/editor/monaco.ts` | New. Monaco, its worker, theme and editor options |
+| `src/renderer/src/editor/palette.ts`, `cmTheme.ts` | New. The palette, and CodeMirror's version of it |
+| `src/renderer/src/editor/grammars.ts` | New. Shiki grammars as Monaco token providers |
+| `src/renderer/src/editor/models.ts` | New. Open files as Monaco models, synced to the server |
+| `src/renderer/src/editor/language.ts` | New. Monaco providers backed by the server |
+| `src/renderer/src/components/CodeEditor.tsx` | Rewritten on Monaco with the same props and behaviour |
+| `src/renderer/src/components/CodeView.tsx` | Read-only outside tabs, back/forward, ⇧⌘P, lazy editor |
+| `DiffView`, `ReviewView`, `markdown/render.ts`, `main.css` | Shared palette |
+| `package.json` | `monaco-editor`, `shiki` (dev: bundled); `typescript` becomes a runtime dependency, unpacked from the asar |
+| `e2e/editor.ts`, `e2e/language.spec.ts`, existing specs | Editor selectors in one helper; new tests |
+| `README.md` | Code view, shortcuts and tech table |
+
+## Order
+1. Failing colour test (committed before the fix).
+2. Shared modules with unit tests, then the main-process server with a test against the real one.
+3. Monaco, grammars, models, `CodeEditor`; existing e2e green again.
+4. Providers, navigation, outside files; new e2e tests.
+5. Palette for diffs and preview. README. Package the app and run its server. Measure again.
+
+## Riskiest step
+3: unsaved edits and conflicts. Kept as the same state machine (`diskChange`) over a different editor.
+
+## Alternatives rejected
+- CodeMirror plus `@codemirror/lsp-client`: less change, but peek, the palette, minimap, sticky scroll and
+  VS Code's shortcuts would all be imitations, and the request is for the VS Code feel.
+- Monaco's built-in TypeScript worker: an older compiler in the page that can't see the project's files.
+- The project's own TypeScript: older versions have no such server, and many folders have none installed.
+
+## Proof
+| Criterion | Proof |
+| --- | --- |
+| R1 | e2e "every file opens with its colours" |
+| R2–R11 | e2e `language.spec.ts`, one test per group |
+| R12 | Screenshots of editor and diff |
+| R13 | The existing suites, assertions unchanged |
+| R14 | `electron-builder --dir`, then the unpacked server started from the bundle |
+| Speed | The measuring script from intent.md, before and after |
+
+## Deviations
+None yet.
