@@ -1,4 +1,5 @@
 import { attentionCounts } from '@shared/attention'
+import { version } from '../../../../package.json'
 import { DeepWork } from './DeepWork'
 import { useAttention } from '../stores/attention'
 import { useWorkspaces } from '../stores/workspaces'
@@ -81,6 +82,9 @@ export function WorkspaceSidebar() {
         })}
       </nav>
       <DeepWork />
+      <p className="px-4 pb-2 text-[11px] text-muted select-text" data-testid="app-version">
+        v{version}
+      </p>
     </aside>
   )
 }

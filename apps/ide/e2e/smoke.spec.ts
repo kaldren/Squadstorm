@@ -48,6 +48,12 @@ test('setup → agent grid → add/remove → restored on relaunch', async () =>
   await expect(tiles.nth(2)).toContainText('Codex 1')
   for (let i = 0; i < 3; i++) await expect(tiles.nth(i)).toContainText('online')
 
+  // The app's own version is at the foot of the sidebar, under Deep Work.
+  const version = page.getByTestId('app-version')
+  await expect(version).toHaveText(`v${await app.evaluate(({ app }) => app.getVersion())}`)
+  const deepWork = (await page.getByTestId('deep-work').boundingBox())!
+  expect((await version.boundingBox())!.y).toBeGreaterThanOrEqual(deepWork.y + deepWork.height)
+
   // Every agent runs in the project folder.
   await expect.poll(() => output(app, tiles.first())).toContain(`fake agent in ${project}`)
 
