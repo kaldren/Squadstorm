@@ -1,0 +1,5 @@
+#!/bin/bash
+# Git hook: after a merge or pull into main, updates the installed app. Set up once, from the repo root:
+#   ln -s ../../apps/ide/scripts/post-merge .git/hooks/post-merge
+[ "$(git symbolic-ref --quiet --short HEAD)" = main ] || exit 0
+exec /bin/bash "$(git rev-parse --show-toplevel)/apps/ide/scripts/update-app.sh" main
