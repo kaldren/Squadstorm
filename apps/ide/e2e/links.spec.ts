@@ -2,6 +2,7 @@ import { _electron as electron, expect, test, type ElectronApplication, type Loc
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { cursorRow, editorText } from './editor'
 
 // Stand-in for the agent CLIs: prints a path, a missing path and two URLs, then echoes its input
 // (the terminal echoes what's typed or pasted; `cat` repeats a line once it's submitted).
@@ -59,7 +60,7 @@ async function openFile(page: Page) {
   await page.getByRole('tab', { name: 'Code' }).click()
   await page.locator('[data-testid="file-entry"][title="src"]').click()
   await page.locator('[data-testid="file-entry"][title="src/a.ts"]').click()
-  await expect(page.getByTestId('code-editor').locator('.cm-content')).toContainText('line 5')
+  await expect(editorText(page)).toContainText('line 5')
 }
 
 test('send a selection to an agent', async () => {
@@ -68,7 +69,7 @@ test('send a selection to an agent', async () => {
   await openFile(page)
 
   // Lines 2–3 to Codex 1, with a note: inserted, not submitted.
-  const editor = page.getByTestId('code-editor').locator('.cm-content')
+  const editor = editorText(page)
   await editor.click()
   await page.keyboard.press('Meta+ArrowUp')
   await page.keyboard.press('ArrowDown')
@@ -143,7 +144,7 @@ test('click a path or a URL in agent output', async () => {
   await expect(page.getByTestId('code-editor')).toBeHidden()
   await activate('see src/a.ts:3', true)
   await expect(page.getByTestId('editor-tab').filter({ hasText: 'a.ts' })).toHaveAttribute('aria-selected', 'true')
-  await expect(page.getByTestId('code-editor').locator('.cm-activeLine')).toHaveText('line 3')
+  await expect.poll(() => cursorRow(page)).toBe('line 3')
 
   await activate('docs at', true)
   await expect.poll(() => app.evaluate(() => (globalThis as any).__squadstormOpened)).toEqual(['https://example.com/x'])

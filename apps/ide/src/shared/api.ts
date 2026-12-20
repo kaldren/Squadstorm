@@ -1,4 +1,5 @@
 import type { FileEntry, ReadResult } from './files'
+import type { LspNotification, LspRequest } from './lsp'
 import type { SearchQuery, SearchResult } from './search'
 import type { Commit, DiffSides, DiscardAllResult, DiscardRequest, FileChange, GitStatus, LineStats } from './git'
 import type { AgentWorktree, AppState } from './types'
@@ -106,6 +107,16 @@ export interface SquadstormApi {
     watch(root: string): void
     unwatch(root: string): void
     onChanged(listener: (root: string, paths: string[]) => void): () => void
+  }
+  /** The TypeScript language server of a folder; it runs while a TS/JS file is open there. */
+  lang: {
+    /** Null when the server isn't running. */
+    request(root: string, method: LspRequest, params: unknown): Promise<unknown>
+    notify(root: string, method: LspNotification, params: unknown): void
+    /** A file outside the open folder (absolute path), allowed only once a server has pointed at it. */
+    read(path: string): Promise<ReadResult>
+    /** The folder has a new server, which needs every open file sent again. */
+    onRestart(listener: (root: string) => void): () => void
   }
   git: {
     status(root: string): Promise<GitStatus>

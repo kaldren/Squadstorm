@@ -38,6 +38,16 @@ const api: SquadstormApi = {
     unwatch: (root) => ipcRenderer.send('files:unwatch', root),
     onChanged: (listener) => subscribe<string[]>('files:changed', listener)
   },
+  lang: {
+    request: (root, method, params) => ipcRenderer.invoke('lang:request', root, method, params),
+    notify: (root, method, params) => ipcRenderer.send('lang:notify', root, method, params),
+    read: (path) => ipcRenderer.invoke('lang:read', path),
+    onRestart: (listener) => {
+      const handler = (_e: IpcRendererEvent, root: string) => listener(root)
+      ipcRenderer.on('lang:restarted', handler)
+      return () => ipcRenderer.removeListener('lang:restarted', handler)
+    }
+  },
   git: {
     status: (root) => ipcRenderer.invoke('git:status', root),
     log: (root) => ipcRenderer.invoke('git:log', root),

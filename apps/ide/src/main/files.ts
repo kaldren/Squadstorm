@@ -1,7 +1,7 @@
 import { watch, type FSWatcher } from 'node:fs'
 import { open, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
-import { isHidden, isSearched, isWatched, sortEntries, type FileEntry, type ReadResult } from '@shared/files'
+import { isHidden, isInstallMarker, isSearched, isWatched, sortEntries, type FileEntry, type ReadResult } from '@shared/files'
 
 const MAX_EDITABLE_BYTES = 2 * 1024 * 1024
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -119,9 +119,14 @@ export async function writeTextIfUnchanged(root: string, path: string, expected:
 export class FileWatchers {
   private watchers = new Map<string, { watcher: FSWatcher; refs: number }>()
   private pending = new Map<string, Set<string>>()
+  private installed = new Set<string>()
   private timer: NodeJS.Timeout | null = null
 
-  constructor(private send: (root: string, paths: string[]) => void) {}
+  constructor(
+    private send: (root: string, paths: string[]) => void,
+    /** Packages were installed under a root (node_modules itself isn't reported). */
+    private onInstall: (root: string) => void = () => {}
+  ) {}
 
   watch(root: string): void {
     const existing = this.watchers.get(root)
@@ -131,7 +136,12 @@ export class FileWatchers {
     }
     try {
       const watcher = watch(root, { recursive: true }, (_event, file) => {
-        if (file && isWatched(file)) this.queue(root, toPosix(file))
+        if (!file) return
+        if (isWatched(file)) this.queue(root, toPosix(file))
+        else if (isInstallMarker(file)) {
+          this.installed.add(root)
+          this.flushSoon()
+        }
       })
       watcher.on('error', () => this.close(root))
       this.watchers.set(root, { watcher, refs: 1 })
@@ -158,10 +168,16 @@ export class FileWatchers {
     const paths = this.pending.get(root) ?? new Set()
     paths.add(path)
     this.pending.set(root, paths)
+    this.flushSoon()
+  }
+
+  private flushSoon(): void {
     this.timer ??= setTimeout(() => {
       this.timer = null
       for (const [r, ps] of this.pending) this.send(r, [...ps])
       this.pending.clear()
+      for (const r of this.installed) this.onInstall(r)
+      this.installed.clear()
     }, 150)
   }
 }

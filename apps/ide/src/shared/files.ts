@@ -16,6 +16,10 @@ export const isHidden = (name: string) => HIDDEN.has(name)
 /** Whether a change at this relative path is worth telling the renderer about. */
 export const isWatched = (path: string) => !path.split(/[\\/]/).some((part) => UNWATCHED.has(part))
 
+/** Written by npm, pnpm and Yarn when they finish installing packages. */
+const INSTALL_MARKERS = /(^|[\\/])node_modules[\\/](\.modules\.yaml|\.package-lock\.json|\.yarn-integrity|\.yarn-state\.yml)$/
+export const isInstallMarker = (path: string) => INSTALL_MARKERS.test(path)
+
 /** Directories first, then case-insensitive by name. */
 export function sortEntries(entries: FileEntry[]): FileEntry[] {
   return [...entries].sort((a, b) =>

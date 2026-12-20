@@ -5,9 +5,9 @@ import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
 import { LanguageDescription } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
-import { oneDarkHighlightStyle } from '@codemirror/theme-one-dark'
 import { highlightCode } from '@lezer/highlight'
 import { resolveImage, slugger } from '@shared/markdown'
+import { highlightStyle, mountHighlightStyle } from '../editor/cmTheme'
 
 const marked = new Marked({ gfm: true })
 
@@ -81,7 +81,7 @@ export function addAnchors(container: HTMLElement) {
 const findLanguage = (lang: string) =>
   LanguageDescription.matchLanguageName(languages, lang, true) ?? LanguageDescription.matchFilename(languages, `file.${lang}`)
 
-/** Colours fenced code with the editor's own grammars and one-dark's palette. */
+/** Colours fenced code with the editor's palette. */
 export async function highlightBlocks(container: HTMLElement, current: () => boolean) {
   for (const code of container.querySelectorAll<HTMLElement>('pre > code[class*="language-"]')) {
     const lang = [...code.classList].find((c) => c.startsWith('language-'))?.slice('language-'.length)
@@ -91,13 +91,14 @@ export async function highlightBlocks(container: HTMLElement, current: () => boo
       .catch(() => null)
     if (!current()) return
     if (!support) continue
+    mountHighlightStyle()
     const text = code.textContent ?? ''
     const tree = support.language.parser.parse(text)
     const out = document.createDocumentFragment()
     highlightCode(
       text,
       tree,
-      oneDarkHighlightStyle,
+      highlightStyle,
       (piece, classes) => {
         if (!classes) return void out.append(piece)
         const span = document.createElement('span')

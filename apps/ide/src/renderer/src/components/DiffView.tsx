@@ -5,8 +5,8 @@ import { unifiedMergeView } from '@codemirror/merge'
 import { EditorState, type Extension } from '@codemirror/state'
 import { EditorView, lineNumbers } from '@codemirror/view'
 import type { Commit, FileChange } from '@shared/git'
+import { editorTheme } from '../editor/cmTheme'
 import { sendKeymap } from '../sendKeymap'
-import { editorTheme } from './CodeEditor'
 
 /** The read-only unified diff setup shared by the diff and review views. */
 export function diffExtensions(
