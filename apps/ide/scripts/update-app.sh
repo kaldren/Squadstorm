@@ -20,7 +20,11 @@ if [ -z "${SQUADSTORM_UPDATE_JOB:-}" ]; then
   mkdir -p "$CACHE_DIR" "$(dirname "$LOG")"
   SERVICE="gui/$(id -u)/$LABEL"
   PLIST="$CACHE_DIR/$LABEL.plist"
-  TOOLS="$(dirname "$(command -v pnpm)"):$(dirname "$(command -v node)")"
+  if ! PNPM="$(command -v pnpm)" || ! NODE="$(command -v node)"; then
+    echo "Squadstorm wasn't updated: pnpm and node must be on the PATH." >&2
+    exit 1
+  fi
+  TOOLS="$(dirname "$PNPM"):$(dirname "$NODE")"
 
   launchctl bootout "$SERVICE" 2>/dev/null || true
   for _ in {1..300}; do
@@ -54,6 +58,11 @@ notify() {
 }
 trap 'notify "Update failed — see ~/Library/Logs/squadstorm-ide-update.log"' ERR
 
+STAGING="$DEST.new"
+OLD="$DEST.old"
+# An update that was cut off while it swapped the two left the app here.
+if [ ! -e "$DEST" ] && [ -e "$OLD" ]; then mv "$OLD" "$DEST"; fi
+
 SHA="$(git -C "$REPO" rev-parse "$REF")"
 echo "[$(date)] Building $REF ($SHA)"
 
@@ -75,8 +84,6 @@ BUILT="$(find "$BUILD_DIR/$APP_DIR/dist" -maxdepth 2 -name 'Squadstorm.app' -typ
 [ -n "$BUILT" ]
 
 # Copied next to the installed app before waiting, so that installing it is only a rename.
-STAGING="$DEST.new"
-OLD="$DEST.old"
 rm -rf "$STAGING" "$OLD"
 ditto "$BUILT" "$STAGING"
 
@@ -93,9 +100,13 @@ fi
 # A newer update must not stop this one between the two renames.
 trap '' TERM
 if [ -e "$DEST" ]; then mv "$DEST" "$OLD"; fi
-mv "$STAGING" "$DEST"
+if ! mv "$STAGING" "$DEST"; then
+  if [ -e "$OLD" ]; then mv "$OLD" "$DEST"; fi
+  false
+fi
 trap - TERM
-rm -rf "$OLD" "$LEGACY_DEST"
+# Reopened in that instant, the app may still run from the old copy; the next update removes it.
+running || rm -rf "$OLD" "$LEGACY_DEST"
 
 echo "[$(date)] Installed $SHA to $DEST"
 notify "Updated to ${SHA:0:7}."

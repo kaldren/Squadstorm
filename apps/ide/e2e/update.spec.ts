@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { chmodSync, copyFileSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -119,6 +119,22 @@ test('a newer update replaces one that is still waiting', async () => {
 
   await quit(app)
   await expect.poll(installed, { timeout: 2_000, intervals: [50] }).toBe(newer)
+})
+
+test('an update that fails or was cut off never leaves the app missing', async () => {
+  const app = openApp()
+  update()
+  await waiting()
+  rmSync(`${dest}.new`, { recursive: true })
+  await quit(app)
+  await expect.poll(notified, { timeout: 20_000 }).toContain('Update failed')
+  expect(installed()).toBe('old')
+
+  // Cut off between the two renames: the next update first puts the app back, even if it fails too.
+  renameSync(dest, `${dest}.old`)
+  executable(join(root, 'bin/pnpm'), '#!/bin/bash\nexit 1\n')
+  update()
+  await expect.poll(installed, { timeout: 20_000 }).toBe('old')
 })
 
 test('a merge into main updates the app, a merge into another branch does not', async () => {

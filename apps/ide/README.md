@@ -138,7 +138,7 @@ pnpm dist          # from apps/ide: builds Squadstorm.app into apps/ide/dist/
 
 `apps/ide/scripts/update-app.sh` builds a commit in a separate worktree and installs it to `/Applications`. It works in the background. If Squadstorm is open, the new version goes in as soon as you quit, and a notification tells you so. The log is `~/Library/Logs/squadstorm-ide-update.log`.
 
-To update your installed copy after every merge or pull into `main`, set up the hook once, from the root of your main checkout:
+To update your installed copy whenever a merge or pull brings new commits into `main` (git skips the hook for a rebase, and for a merge you finish by hand after conflicts), set up the hook once, from the root of your main checkout:
 
 ```bash
 ln -s ../../apps/ide/scripts/post-merge .git/hooks/post-merge
