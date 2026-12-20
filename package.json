@@ -9,6 +9,7 @@
   },
   "scripts": {
     "dev:ide": "pnpm --filter squadstorm-ide dev",
+    "bump": "pnpm --dir apps/ide version --no-git-checks --no-git-tag-version",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
